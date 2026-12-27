@@ -29,11 +29,21 @@ Works transparently without configuring a proxy:
 - `badmd5`: bogus TCP MD5 signature option (opt-in).
 - `auto`: `preseq` in `relay` mode; `preseq` + `badts` (when TCP timestamps exist) + `ttl` in `nfq` mode.
 
-## Arch Linux Quick Start
+## Arch Linux / Linux Quick Start
 
-### Install from GitHub Releases
+### Option A: Portable Folder (zero install — like `patterniha`'s bundle, ~70 KB)
+Download `alfredspoof-portable-linux-x86_64.tar.gz` from GitHub Releases and extract:
 ```bash
-sudo pacman -U alfredspoof-1.1.0-1-x86_64.pkg.tar.zst
+tar -xzf alfredspoof-portable-linux-x86_64.tar.gz
+cd alfredspoof-portable
+nano config.json   # set CONNECT_IP, CONNECT_PORT, FAKE_SNI
+./run.sh           # auto-loads ./config.json, enables nftables, cleans up on Ctrl+C
+```
+Then set your client (`Xray` / `sing-box` / `Throne` / `v2rayN`) server to `127.0.0.1:40443` while keeping your real domain/SNI inside the client config.
+
+### Option B: Arch Package (`.pkg.tar.zst` + `systemd`)
+```bash
+sudo pacman -U alfredspoof-1.1.1-1-x86_64.pkg.tar.zst
 ```
 *(Or build with `cd packaging/arch && makepkg -si`.)*
 

@@ -12,7 +12,7 @@ post_install() {
 }
 
 post_upgrade() {
-    echo ">>> AlfredSpoof upgraded to v1.1.0 (added relay mode, preseq trick, handshake timing, X25519 key_share)."
+    echo ">>> AlfredSpoof upgraded to v1.1.1 (auto-loads sibling config.json for portable mode)."
     echo ">>> Restart running services if active: sudo systemctl try-restart alfredspoof alfredspoof-relay"
 }
 

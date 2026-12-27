@@ -6,12 +6,14 @@
 
 #include <arpa/inet.h>
 #include <getopt.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-#define ALFREDSPOOF_VERSION "1.1.0"
+#define ALFREDSPOOF_VERSION "1.1.1"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -66,18 +68,76 @@ static void print_usage(const char *prog) {
     );
 }
 
+static int find_portable_config(char *out, size_t out_cap) {
+    char exe_path[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (n > 0) {
+        exe_path[n] = '\0';
+        char *slash = strrchr(exe_path, '/');
+        if (slash) {
+            *slash = '\0';
+            int w = snprintf(out, out_cap, "%s/config.json", exe_path);
+            if (w > 0 && (size_t)w < out_cap && access(out, R_OK) == 0) {
+                return 1;
+            }
+        }
+    }
+    if (access("config.json", R_OK) == 0) {
+        int w = snprintf(out, out_cap, "config.json");
+        if (w > 0 && (size_t)w < out_cap) return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     spoof_config_t cfg;
     config_init_defaults(&cfg);
 
+    int saw_config = 0;
+    int saw_mode = 0;
+    int saw_connect = 0;
+    int saw_nft = 0;
+    int saw_info_or_cleanup = 0;
     int tricks_cli = 0;
     int queue_cli = 0;
     int tricks_cfg = 0;
     int queue_cfg = 0;
 
-    /* First pass: load --config so CLI flags always override config file values. */
+    /* Pre-scan flags so we know whether to auto-load portable config.json. */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--config") == 0 || strcmp(argv[i], "-c") == 0) saw_config = 1;
+        else if (strcmp(argv[i], "--mode") == 0) saw_mode = 1;
+        else if (strcmp(argv[i], "--connect") == 0) saw_connect = 1;
+        else if (strcmp(argv[i], "--nft") == 0 || strcmp(argv[i], "-n") == 0) saw_nft = 1;
+        else if (strcmp(argv[i], "--cleanup") == 0 || strcmp(argv[i], "-C") == 0 ||
+                 strcmp(argv[i], "--cleanup-nfq") == 0 || strcmp(argv[i], "--cleanup-relay") == 0 ||
+                 strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0 ||
+                 strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            saw_info_or_cleanup = 1;
+        }
+    }
+
+    char auto_cfg_path[PATH_MAX];
+    int auto_loaded = 0;
+    if (!saw_config && !saw_mode && !saw_connect && !saw_info_or_cleanup) {
+        if (find_portable_config(auto_cfg_path, sizeof(auto_cfg_path))) {
+            uint32_t old_tricks = cfg.tricks;
+            uint16_t old_queue = cfg.queue_num;
+            if (config_load_file(&cfg, auto_cfg_path) != 0) {
+                fprintf(stderr, "error: failed to read %s\n", auto_cfg_path);
+                return 1;
+            }
+            auto_loaded = 1;
+            if (!saw_nft) cfg.auto_nft = 1;
+            if (cfg.tricks != old_tricks || cfg.mode == MODE_RELAY) tricks_cfg = 1;
+            if (cfg.queue_num != old_queue || cfg.mode == MODE_RELAY) queue_cfg = 1;
+            fprintf(stderr, "[alfredspoof] auto-loaded %s (nft=auto)\n", auto_cfg_path);
+        }
+    }
+
+    /* Explicit --config pass so CLI flags always override config file values. */
     for (int i = 1; i + 1 < argc; i++) {
-        if (strcmp(argv[i], "--config") == 0) {
+        if (strcmp(argv[i], "--config") == 0 || strcmp(argv[i], "-c") == 0) {
             uint32_t old_tricks = cfg.tricks;
             uint16_t old_queue = cfg.queue_num;
             if (config_load_file(&cfg, argv[i + 1]) != 0) {
@@ -88,6 +148,7 @@ int main(int argc, char **argv) {
             if (cfg.queue_num != old_queue || cfg.mode == MODE_RELAY) queue_cfg = 1;
         }
     }
+    (void)auto_loaded;
 
     int do_cleanup = 0;
     int do_cleanup_nfq = 0;

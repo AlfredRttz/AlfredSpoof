@@ -45,8 +45,16 @@ jobs:
             -o dist/alfredspoof-linux-aarch64
           strip dist/alfredspoof-linux-x86_64 || true
           aarch64-linux-gnu-strip dist/alfredspoof-linux-aarch64 || true
+          for ARCH in x86_64 aarch64; do
+            STAGE="/tmp/portable-${ARCH}/alfredspoof-portable"
+            rm -rf "/tmp/portable-${ARCH}" && mkdir -p "$STAGE"
+            cp "dist/alfredspoof-linux-${ARCH}" "$STAGE/alfredspoof"
+            cp packaging/portable/config.json packaging/portable/run.sh packaging/portable/README.txt "$STAGE/"
+            chmod 755 "$STAGE/alfredspoof" "$STAGE/run.sh"
+            tar -C "/tmp/portable-${ARCH}" -czf "dist/alfredspoof-portable-linux-${ARCH}.tar.gz" alfredspoof-portable
+          done
           ls -lh dist/
-          file dist/*
+          file dist/alfredspoof-linux-*
       - uses: actions/upload-artifact@v4
         with:
           name: linux-binaries
@@ -69,8 +77,8 @@ jobs:
           WORK=/tmp/pkgbuild
           rm -rf "$WORK" && mkdir -p "$WORK" dist
           cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
-          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.1.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
-          sed -i 's|source=.*|source=("AlfredSpoof-1.1.0.tar.gz")|' "$WORK/PKGBUILD"
+          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.1.1.tar.gz" --transform='s,^\.,AlfredSpoof,' .
+          sed -i 's|source=.*|source=("AlfredSpoof-1.1.1.tar.gz")|' "$WORK/PKGBUILD"
           chown -R builder:builder "$WORK"
           su - builder -c "cd $WORK && makepkg -f --skipinteg"
           cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
@@ -104,5 +112,5 @@ jobs:
           gh release create "$TAG" * \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "AlfredSpoof v1.1.0 - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "Zero-dependency Linux NFQUEUE SNI Spoofing daemon & local TCP relay bridge (preseq left-edge spoofing, dup-ACK drop, handshake timing, X25519 TLS 1.3 decoy, flat config.json support, Arch Linux .pkg.tar.zst)."
+            --title "AlfredSpoof v1.1.1 - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "Zero-dependency Linux NFQUEUE SNI Spoofing portable bundle (alfredspoof + config.json + run.sh, auto-loads config.json), standalone binaries (x86_64 static musl, aarch64), and Arch Linux .pkg.tar.zst."

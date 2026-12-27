@@ -1,6 +1,6 @@
 # Maintainer: AlfredRttz <https://github.com/AlfredRttz/AlfredSpoof>
 pkgname=alfredspoof
-pkgver=1.1.0
+pkgver=1.1.1
 pkgrel=1
 pkgdesc='Zero-dependency Linux NFQUEUE SNI Spoofing engine & local TCP relay bridge (preseq, badts/PAWS, TTL, badseq)'
 arch=('x86_64' 'aarch64')
