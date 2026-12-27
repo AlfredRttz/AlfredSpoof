@@ -358,66 +358,68 @@ int nfq_run_loop(const spoof_config_t *cfg, volatile sig_atomic_t *stop_flag, sp
         }
         if (n == 0) continue;
 
-        int remaining = (int)n;
-        for (struct nlmsghdr *nlh = (struct nlmsghdr *)recv_buf;
-             NLMSG_OK(nlh, remaining);
-             nlh = NLMSG_NEXT(nlh, remaining)) {
+        uint32_t remaining = (uint32_t)n;
+        struct nlmsghdr *nlh = (struct nlmsghdr *)recv_buf;
+        while (remaining >= NLMSG_HDRLEN &&
+               nlh->nlmsg_len >= NLMSG_HDRLEN &&
+               nlh->nlmsg_len <= remaining) {
             if (nlh->nlmsg_type == NLMSG_ERROR) {
                 struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(nlh);
                 if (err->error != 0 && cfg->verbose) {
                     fprintf(stderr, "[alfredspoof] netlink err=%d\n", err->error);
                 }
-                continue;
-            }
-            if (nlh->nlmsg_type != (uint16_t)((NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET)) {
-                continue;
-            }
+            } else if (nlh->nlmsg_type == (uint16_t)((NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_PACKET)) {
+                size_t hdr_len = NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct nfgenmsg));
+                if (nlh->nlmsg_len >= hdr_len) {
+                    uint8_t *attr_ptr = (uint8_t *)nlh + hdr_len;
+                    size_t attr_rem = nlh->nlmsg_len - hdr_len;
 
-            size_t hdr_len = NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(struct nfgenmsg));
-            if (nlh->nlmsg_len < hdr_len) continue;
+                    uint32_t pkt_id_be = 0;
+                    int has_id = 0;
+                    uint32_t pkt_mark = 0;
+                    const uint8_t *payload = NULL;
+                    size_t payload_len = 0;
 
-            uint8_t *attr_ptr = (uint8_t *)nlh + hdr_len;
-            size_t attr_rem = nlh->nlmsg_len - hdr_len;
+                    while (attr_rem >= NLA_HDRLEN) {
+                        struct nlattr *nla = (struct nlattr *)attr_ptr;
+                        if (nla->nla_len < NLA_HDRLEN || nla->nla_len > attr_rem) break;
+                        uint16_t type = (uint16_t)(nla->nla_type & NLA_TYPE_MASK);
+                        uint8_t *val = attr_ptr + NLA_HDRLEN;
+                        size_t vlen = (size_t)nla->nla_len - NLA_HDRLEN;
 
-            uint32_t pkt_id_be = 0;
-            int has_id = 0;
-            uint32_t pkt_mark = 0;
-            const uint8_t *payload = NULL;
-            size_t payload_len = 0;
+                        if (type == NFQA_PACKET_HDR && vlen >= sizeof(struct nfqnl_msg_packet_hdr)) {
+                            struct nfqnl_msg_packet_hdr *ph = (struct nfqnl_msg_packet_hdr *)val;
+                            pkt_id_be = ph->packet_id;
+                            has_id = 1;
+                        } else if (type == NFQA_MARK && vlen >= sizeof(uint32_t)) {
+                            uint32_t m_be = 0;
+                            memcpy(&m_be, val, sizeof(m_be));
+                            pkt_mark = ntohl(m_be);
+                        } else if (type == NFQA_PAYLOAD) {
+                            payload = val;
+                            payload_len = vlen;
+                        }
 
-            while (attr_rem >= NLA_HDRLEN) {
-                struct nlattr *nla = (struct nlattr *)attr_ptr;
-                if (nla->nla_len < NLA_HDRLEN || nla->nla_len > attr_rem) break;
-                uint16_t type = (uint16_t)(nla->nla_type & NLA_TYPE_MASK);
-                uint8_t *val = attr_ptr + NLA_HDRLEN;
-                size_t vlen = (size_t)nla->nla_len - NLA_HDRLEN;
+                        size_t astep = NLA_ALIGN(nla->nla_len);
+                        if (astep > attr_rem) break;
+                        attr_ptr += astep;
+                        attr_rem -= astep;
+                    }
 
-                if (type == NFQA_PACKET_HDR && vlen >= sizeof(struct nfqnl_msg_packet_hdr)) {
-                    struct nfqnl_msg_packet_hdr *ph = (struct nfqnl_msg_packet_hdr *)val;
-                    pkt_id_be = ph->packet_id;
-                    has_id = 1;
-                } else if (type == NFQA_MARK && vlen >= sizeof(uint32_t)) {
-                    uint32_t m_be = 0;
-                    memcpy(&m_be, val, sizeof(m_be));
-                    pkt_mark = ntohl(m_be);
-                } else if (type == NFQA_PAYLOAD) {
-                    payload = val;
-                    payload_len = vlen;
+                    if (has_id) {
+                        if (payload && payload_len > 0) {
+                            nfq_process_payload(cfg, &fc, &rs, payload, payload_len, pkt_mark, stats);
+                        }
+                        /* Always fail-open NF_ACCEPT the original real packet untouched. */
+                        nfq_send_verdict(nfq_fd, cfg->queue_num, pkt_id_be, NF_ACCEPT, &seq);
+                    }
                 }
-
-                size_t step = NLA_ALIGN(nla->nla_len);
-                if (step > attr_rem) break;
-                attr_ptr += step;
-                attr_rem -= step;
             }
 
-            if (has_id) {
-                if (payload && payload_len > 0) {
-                    nfq_process_payload(cfg, &fc, &rs, payload, payload_len, pkt_mark, stats);
-                }
-                /* Always fail-open NF_ACCEPT the original real packet untouched. */
-                nfq_send_verdict(nfq_fd, cfg->queue_num, pkt_id_be, NF_ACCEPT, &seq);
-            }
+            size_t step = NLMSG_ALIGN(nlh->nlmsg_len);
+            if (step > remaining) break;
+            nlh = (struct nlmsghdr *)((uint8_t *)nlh + step);
+            remaining -= (uint32_t)step;
         }
     }
 
