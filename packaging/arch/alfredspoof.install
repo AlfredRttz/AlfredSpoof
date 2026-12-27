@@ -12,7 +12,7 @@ post_install() {
 }
 
 post_upgrade() {
-    echo ">>> AlfredSpoof upgraded to v1.1.1 (auto-loads sibling config.json for portable mode)."
+    echo ">>> AlfredSpoof upgraded to v1.2.0 (auto-bypasses VPN/TUN via physical NIC binding + fixed portable launcher)."
     echo ">>> Restart running services if active: sudo systemctl try-restart alfredspoof alfredspoof-relay"
 }
 

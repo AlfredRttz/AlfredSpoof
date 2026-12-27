@@ -44,6 +44,8 @@ typedef struct {
     int fd4;
     int fd6;
     uint32_t fwmark;
+    char bound_if4[16];
+    char bound_if6[16];
 } raw_sender_t;
 
 uint16_t inet_checksum(const void *data, size_t len);
@@ -59,6 +61,7 @@ size_t craft_fake_tcp_packet(
 );
 
 int raw_sender_open(raw_sender_t *rs, uint32_t fwmark);
+int raw_sender_bind_device(raw_sender_t *rs, int family, const char *ifname);
 void raw_sender_close(raw_sender_t *rs);
 int raw_sender_inject(raw_sender_t *rs, const parsed_tcp_t *orig, const uint8_t *pkt, size_t pkt_len);
 

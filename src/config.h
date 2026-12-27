@@ -41,6 +41,7 @@ typedef struct {
     uint16_t listen_port;
     char connect_host[256];
     uint16_t connect_port;
+    char interface[64];     /* "auto" (bypass TUN), "off", or physical NIC name (e.g. wlan0) */
     char exclude_sni[MAX_DOMAINS][128];
     int exclude_count;
     char only_sni[MAX_DOMAINS][128];

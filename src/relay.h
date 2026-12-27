@@ -31,6 +31,7 @@ typedef struct {
     int fake_sent;
     int fake_acked;
     uint64_t deadline_ms;
+    char out_iface[16];
     /* Owned solely by relay thread: */
     int client_fd;
     int server_fd;

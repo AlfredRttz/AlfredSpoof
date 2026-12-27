@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "relay.h"
+#include "net_bypass.h"
 #include "tls_craft.h"
 
 #include <arpa/inet.h>
@@ -33,6 +34,7 @@ typedef struct {
     uint8_t decoy[1600];
     size_t decoy_len;
     char fake_sni[256];
+    char out_iface[16];
     uint32_t tricks;
 } relay_pending_t;
 
@@ -200,6 +202,7 @@ static void relay_schedule_pending(
     const uint8_t *decoy,
     size_t decoy_len,
     const char *fake_sni,
+    const char *out_iface,
     uint32_t tricks,
     uint64_t send_at_ms
 ) {
@@ -217,6 +220,7 @@ static void relay_schedule_pending(
             memcpy(pq[i].decoy, decoy, decoy_len);
             pq[i].decoy_len = decoy_len;
             snprintf(pq[i].fake_sni, sizeof(pq[i].fake_sni), "%s", fake_sni);
+            snprintf(pq[i].out_iface, sizeof(pq[i].out_iface), "%s", out_iface ? out_iface : "");
             pq[i].tricks = tricks;
             return;
         }
@@ -258,6 +262,14 @@ static int relay_flush_pending(
         pthread_mutex_unlock(&rt->lock);
 
         if (should_send) {
+            if (pq[i].out_iface[0]) {
+                if (raw_sender_bind_device(rs, pq[i].orig.family, pq[i].out_iface) != 0 && cfg->verbose) {
+                    fprintf(stderr, "[alfredspoof] warning: raw SO_BINDTODEVICE(%s) failed: %s\n",
+                            pq[i].out_iface, strerror(errno));
+                }
+            } else {
+                (void)raw_sender_bind_device(rs, pq[i].orig.family, "");
+            }
             int spoofed_any = 0;
             for (int r = 0; r < rounds; r++) {
                 if (spoof_inject_decoy(cfg, rs, &pq[i].orig, pq[i].decoy, pq[i].decoy_len,
@@ -388,6 +400,14 @@ static void *relay_nfq_thread(void *arg) {
                         if (act.wake_relay) wake_relay_loop(rt);
 
                         if (have_pkt && act.schedule_fake) {
+                            char out_iface[16];
+                            out_iface[0] = '\0';
+                            pthread_mutex_lock(&rt->lock);
+                            if (rt->slots[act.slot_idx].gen_id == act.gen_id) {
+                                snprintf(out_iface, sizeof(out_iface), "%s", rt->slots[act.slot_idx].out_iface);
+                            }
+                            pthread_mutex_unlock(&rt->lock);
+
                             const char *fake_sni = cfg->fake_sni[0] ? cfg->fake_sni : spoof_pick_default_sni();
                             uint8_t decoy_buf[1600];
                             size_t dlen = tls_build_decoy_hello(fake_sni, decoy_buf, sizeof(decoy_buf), 0);
@@ -396,7 +416,7 @@ static void *relay_nfq_thread(void *arg) {
                                 uint64_t due = now_ms + (uint64_t)(cfg->delay_ms > 0 ? cfg->delay_ms : 0);
                                 relay_schedule_pending(
                                     pq, act.slot_idx, act.gen_id, act.need_wait_ack,
-                                    &pkt, decoy_buf, dlen, fake_sni, tricks, due
+                                    &pkt, decoy_buf, dlen, fake_sni, out_iface, tricks, due
                                 );
                             } else {
                                 pthread_mutex_lock(&rt->lock);
@@ -578,7 +598,21 @@ static int accept_relay_conn(
 
     struct sockaddr_storage local_ss;
     socklen_t local_len = 0;
-    if (detect_local_addr(connect_ss, connect_len, &local_ss, &local_len) != 0) {
+    char out_iface[16];
+    out_iface[0] = '\0';
+    int use_bind_dev = 0;
+
+    if (!net_is_loopback_addr((const struct sockaddr *)connect_ss)) {
+        int rrc = net_detect_physical_route(
+            connect_ss->ss_family, cfg->interface, out_iface, sizeof(out_iface), &local_ss, &local_len
+        );
+        if (rrc == 0) {
+            use_bind_dev = 1;
+        } else if (detect_local_addr(connect_ss, connect_len, &local_ss, &local_len) != 0) {
+            close(cfd);
+            return -1;
+        }
+    } else if (detect_local_addr(connect_ss, connect_len, &local_ss, &local_len) != 0) {
         close(cfd);
         return -1;
     }
@@ -587,6 +621,15 @@ static int accept_relay_conn(
     if (sfd < 0) {
         close(cfd);
         return -1;
+    }
+    if (use_bind_dev && out_iface[0]) {
+        if (net_bind_device(sfd, out_iface) != 0) {
+            if (cfg->verbose) {
+                fprintf(stderr, "[alfredspoof] warning: SO_BINDTODEVICE(%s) failed: %s\n",
+                        out_iface, strerror(errno));
+            }
+            out_iface[0] = '\0';
+        }
     }
     if (cfg->relay_mark != 0) {
         if (setsockopt(sfd, SOL_SOCKET, SO_MARK, &cfg->relay_mark, sizeof(cfg->relay_mark)) != 0) {
@@ -650,6 +693,7 @@ static int accept_relay_conn(
     s->server_fd = sfd;
     s->connecting = 1;
     s->deadline_ms = now_ms + 5000u;
+    snprintf(s->out_iface, sizeof(s->out_iface), "%s", out_iface);
     if (rt->stats) rt->stats->relay_conns++;
     pthread_mutex_unlock(&rt->lock);
 
@@ -678,6 +722,28 @@ int relay_run(const spoof_config_t *cfg, volatile sig_atomic_t *stop_flag, spoof
         fprintf(stderr, "error: failed to resolve connect target %s:%u\n",
                 cfg->connect_host, (unsigned)cfg->connect_port);
         return -1;
+    }
+
+    if (!net_is_loopback_addr((const struct sockaddr *)&connect_ss)) {
+        char phys_if[16];
+        char tun_if[32];
+        struct sockaddr_storage phys_src;
+        socklen_t phys_src_len = 0;
+        int has_tun = net_has_active_tun(tun_if, sizeof(tun_if));
+        if (net_detect_physical_route(connect_ss.ss_family, cfg->interface, phys_if, sizeof(phys_if), &phys_src, &phys_src_len) == 0) {
+            char src_str[INET6_ADDRSTRLEN] = "?";
+            if (phys_src.ss_family == AF_INET) {
+                inet_ntop(AF_INET, &((struct sockaddr_in *)&phys_src)->sin_addr, src_str, sizeof(src_str));
+            } else if (phys_src.ss_family == AF_INET6) {
+                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&phys_src)->sin6_addr, src_str, sizeof(src_str));
+            }
+            if (has_tun) {
+                fprintf(stderr, "[alfredspoof] bypass-tun: detected '%s', binding outbound & decoy to physical '%s' (%s)\n",
+                        tun_if, phys_if, src_str);
+            } else {
+                fprintf(stderr, "[alfredspoof] bypass-tun: ready (physical '%s', src=%s)\n", phys_if, src_str);
+            }
+        }
     }
 
     struct sockaddr_storage listen_ss;

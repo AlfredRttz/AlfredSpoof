@@ -10,7 +10,8 @@ Linux/Arch-native equivalent of the classic handshake-timed `wrong_seq` TCP rela
 2. Tracks the TCP 3-way handshake (`SYN` → `SYN-ACK` → `ACK`) via isolated `inet alfredspoof_relay` `nftables` rules (`meta length <= 128` — bulk data never enters `NFQUEUE`!).
 3. Waits `DELAY_MS` (default `1 ms`) after the final `ACK` — **before any real client data leaves the machine** — and injects a realistic **517-byte TLS 1.3 `ClientHello`** (`FAKE_SNI`, GREASE, X25519 `key_share`, ALPN, RFC 7685 padding) with **`preseq`** (`seq = syn_seq + 1 - len(fake_payload)`, exact left-edge overlap).
 4. Waits for the server's duplicate `ACK` (`seq == syn_ack_seq + 1`, `ack == syn_seq + 1`), **`NF_DROP`s** it so your local kernel never sees it, and **only then** relays real client ↔ server traffic!
-5. Accepts both `KEY=VALUE` (`/etc/alfredspoof/relay.conf`) and flat `config.json` files (`LISTEN_HOST`, `LISTEN_PORT`, `CONNECT_IP`, `CONNECT_PORT`, `FAKE_SNI`).
+5. **Automatic VPN/TUN bypass (`INTERFACE=auto`):** binds both the outbound TCP socket and the raw decoy injector directly to your real physical interface (`SO_BINDTODEVICE`, skipping `tun*`/`utun*`/`sing*`/`throne*`/`clash*`/`wg*`), so it works out-of-the-box with **Throne, sing-box, Xray, v2rayN, Nekoray, Mihomo/Clash, and WireGuard** even with TUN mode enabled — no manual `route_exclude_address` or `direct` rules required!
+6. Accepts both `KEY=VALUE` (`/etc/alfredspoof/relay.conf`) and flat `config.json` files (`LISTEN_HOST`, `LISTEN_PORT`, `CONNECT_IP`, `CONNECT_PORT`, `FAKE_SNI`, `INTERFACE`).
 
 ### Mode 2: System-wide Transparent NFQUEUE (`--mode nfq`, `alfredspoof.service`)
 Works transparently without configuring a proxy:
@@ -43,7 +44,7 @@ Then set your client (`Xray` / `sing-box` / `Throne` / `v2rayN`) server to `127.
 
 ### Option B: Arch Package (`.pkg.tar.zst` + `systemd`)
 ```bash
-sudo pacman -U alfredspoof-1.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U alfredspoof-1.2.0-1-x86_64.pkg.tar.zst
 ```
 *(Or build with `cd packaging/arch && makepkg -si`.)*
 

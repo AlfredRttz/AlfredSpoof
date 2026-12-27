@@ -1,9 +1,11 @@
 #define _GNU_SOURCE
 #include "packet_craft.h"
+#include "net_bypass.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -279,6 +281,7 @@ size_t craft_fake_tcp_packet(
 
 int raw_sender_open(raw_sender_t *rs, uint32_t fwmark) {
     if (!rs) return -1;
+    memset(rs, 0, sizeof(*rs));
     rs->fd4 = -1;
     rs->fd6 = -1;
     rs->fwmark = fwmark;
@@ -306,6 +309,18 @@ int raw_sender_open(raw_sender_t *rs, uint32_t fwmark) {
         }
         rs->fd6 = fd6;
     }
+    return 0;
+}
+
+int raw_sender_bind_device(raw_sender_t *rs, int family, const char *ifname) {
+    if (!rs) return -1;
+    const char *want = (ifname && ifname[0]) ? ifname : "";
+    int fd = (family == AF_INET6) ? rs->fd6 : rs->fd4;
+    char *cur = (family == AF_INET6) ? rs->bound_if6 : rs->bound_if4;
+    if (fd < 0) return -1;
+    if (strncmp(cur, want, 15) == 0) return 0;
+    if (net_bind_device(fd, want) != 0) return -1;
+    snprintf(cur, 16, "%s", want);
     return 0;
 }
 

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../src/config.h"
 #include "../src/flow_cache.h"
+#include "../src/net_bypass.h"
 #include "../src/nfq.h"
 #include "../src/packet_craft.h"
 #include "../src/relay.h"
@@ -362,12 +363,51 @@ static void test_flow_cache_and_nfq_pipeline(void) {
     printf("PASS test_flow_cache_and_nfq_pipeline\n");
 }
 
+static void test_net_bypass_helpers(void) {
+    assert(net_is_virtual_iface("lo") == 1);
+    assert(net_is_virtual_iface("tun0") == 1);
+    assert(net_is_virtual_iface("singbox-tun") == 1);
+    assert(net_is_virtual_iface("throne0") == 1);
+    assert(net_is_virtual_iface("wg0") == 1);
+    assert(net_is_virtual_iface("clash-tun") == 1);
+    assert(net_is_virtual_iface("docker0") == 1);
+    assert(net_is_virtual_iface("veth12ab") == 1);
+    assert(net_is_virtual_iface("wlan0") == 0);
+    assert(net_is_virtual_iface("wlp3s0") == 0);
+    assert(net_is_virtual_iface("enp4s0") == 0);
+    assert(net_is_virtual_iface("eth0") == 0);
+    assert(net_is_virtual_iface("ppp0") == 0);
+
+    struct sockaddr_in sa4;
+    memset(&sa4, 0, sizeof(sa4));
+    sa4.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.1", &sa4.sin_addr);
+    assert(net_is_loopback_addr((const struct sockaddr *)&sa4) == 1);
+    inet_pton(AF_INET, "188.114.98.0", &sa4.sin_addr);
+    assert(net_is_loopback_addr((const struct sockaddr *)&sa4) == 0);
+
+    struct sockaddr_in6 sa6;
+    memset(&sa6, 0, sizeof(sa6));
+    sa6.sin6_family = AF_INET6;
+    inet_pton(AF_INET6, "::1", &sa6.sin6_addr);
+    assert(net_is_loopback_addr((const struct sockaddr *)&sa6) == 1);
+    inet_pton(AF_INET6, "2606:4700::1", &sa6.sin6_addr);
+    assert(net_is_loopback_addr((const struct sockaddr *)&sa6) == 0);
+
+    char ifname[16];
+    struct sockaddr_storage src;
+    socklen_t src_len = 0;
+    assert(net_detect_physical_route(AF_INET, "off", ifname, sizeof(ifname), &src, &src_len) == 1);
+    printf("PASS test_net_bypass_helpers\n");
+}
+
 int main(void) {
     test_tls_decoy_and_parse();
     test_ipv4_and_ipv6_craft_and_parse();
     test_config_json_and_nft_format();
     test_relay_state_machine();
     test_flow_cache_and_nfq_pipeline();
+    test_net_bypass_helpers();
     printf("ALL TESTS PASSED\n");
     return 0;
 }

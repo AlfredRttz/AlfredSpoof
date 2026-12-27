@@ -35,7 +35,7 @@ jobs:
           ln -sfn /usr/include/linux /tmp/kinc/linux
           ln -sfn /usr/include/asm-generic /tmp/kinc/asm-generic
           ln -sfn /usr/include/x86_64-linux-gnu/asm /tmp/kinc/asm
-          SRCS="src/tls_craft.c src/packet_craft.c src/config.c src/flow_cache.c src/nfq.c src/relay.c src/main.c"
+          SRCS="src/tls_craft.c src/packet_craft.c src/net_bypass.c src/config.c src/flow_cache.c src/nfq.c src/relay.c src/main.c"
           musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread \
             -I/tmp/kinc \
             $SRCS \
@@ -77,8 +77,8 @@ jobs:
           WORK=/tmp/pkgbuild
           rm -rf "$WORK" && mkdir -p "$WORK" dist
           cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
-          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.1.1.tar.gz" --transform='s,^\.,AlfredSpoof,' .
-          sed -i 's|source=.*|source=("AlfredSpoof-1.1.1.tar.gz")|' "$WORK/PKGBUILD"
+          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.2.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
+          sed -i 's|source=.*|source=("AlfredSpoof-1.2.0.tar.gz")|' "$WORK/PKGBUILD"
           chown -R builder:builder "$WORK"
           su - builder -c "cd $WORK && makepkg -f --skipinteg"
           cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
@@ -112,5 +112,5 @@ jobs:
           gh release create "$TAG" * \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "AlfredSpoof v1.1.1 - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "Zero-dependency Linux NFQUEUE SNI Spoofing portable bundle (alfredspoof + config.json + run.sh, auto-loads config.json), standalone binaries (x86_64 static musl, aarch64), and Arch Linux .pkg.tar.zst."
+            --title "AlfredSpoof v1.2.0 - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "Automatic VPN/TUN bypass (SO_BINDTODEVICE to physical NIC for outbound + raw decoys — works seamlessly with Throne/sing-box/Xray/v2rayN/Clash/WireGuard TUN), fixed portable double-click launcher (auto-terminal + sudo/pkexec), standalone static musl/aarch64 binaries, and Arch Linux .pkg.tar.zst."

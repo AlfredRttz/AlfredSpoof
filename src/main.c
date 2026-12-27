@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ALFREDSPOOF_VERSION "1.1.1"
+#define ALFREDSPOOF_VERSION "1.2.0"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -36,6 +36,7 @@ static void print_usage(const char *prog) {
         "  --timing <MODE>        NFQ mode: hello | handshake | both (default: hello)\n"
         "  --listen <HOST:PORT>   Relay listen address (default: 127.0.0.1:40443)\n"
         "  --connect <HOST:PORT>  Relay target address (required in relay mode)\n"
+        "  --interface <DEV>      Relay egress NIC: auto (bypass TUN) | off | <iface>\n"
         "  --ports <list>         NFQ destination TCP ports (default: 443,8443,2053,2083,2087,2096)\n"
         "  --queue <num>          NFQUEUE number (default: 220 nfq / 221 relay)\n"
         "  --mark <hex|dec>       SO_MARK anti-loop fwmark for decoys (default: 0x51500f)\n"
@@ -89,7 +90,94 @@ static int find_portable_config(char *out, size_t out_cap) {
     return 0;
 }
 
+static int path_has_bin(const char *name) {
+    const char *path = getenv("PATH");
+    if (!path || !path[0]) path = "/usr/local/sbin:/usr/local/bin:/usr/bin:/bin";
+    char copy[1024];
+    snprintf(copy, sizeof(copy), "%s", path);
+    char *tok = strtok(copy, ":");
+    while (tok) {
+        char cand[PATH_MAX];
+        int n = snprintf(cand, sizeof(cand), "%s/%s", tok, name);
+        if (n > 0 && (size_t)n < sizeof(cand) && access(cand, X_OK) == 0) return 1;
+        tok = strtok(NULL, ":");
+    }
+    return 0;
+}
+
+static int try_relaunch_elevated(int argc, char **argv) {
+    char exe_path[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (n <= 0) return -1;
+    exe_path[n] = '\0';
+
+    if (isatty(STDIN_FILENO)) {
+        if (!path_has_bin("sudo")) return -1;
+        fprintf(stderr, "[alfredspoof] requesting root privileges via sudo...\n");
+        char **sargv = (char **)calloc((size_t)argc + 2, sizeof(char *));
+        if (!sargv) return -1;
+        sargv[0] = "sudo";
+        sargv[1] = exe_path;
+        for (int i = 1; i < argc; i++) sargv[i + 1] = argv[i];
+        sargv[argc + 1] = NULL;
+        execvp("sudo", sargv);
+        free(sargv);
+        return -1;
+    }
+
+    if (getenv("ALFREDSPOOF_IN_TERM")) return -1;
+
+    /* Non-TTY launch (e.g. double-clicked in file manager): spawn a terminal running sudo. */
+    const char *terms[][3] = {
+        { "konsole",        "-e",    NULL },
+        { "kitty",          "--",    NULL },
+        { "alacritty",      "-e",    NULL },
+        { "gnome-terminal", "--",    NULL },
+        { "xfce4-terminal", "-x",    NULL },
+        { "foot",           "--",    NULL },
+        { "wezterm",        "start", "--" },
+        { "tilix",          "-e",    NULL },
+        { "terminator",     "-x",    NULL },
+        { "lxterminal",     "-e",    NULL },
+        { "mate-terminal",  "-x",    NULL },
+        { "xterm",          "-e",    NULL },
+    };
+
+    const char *cmd =
+        "ALFREDSPOOF_IN_TERM=1 sudo \"$1\"; "
+        "rc=$?; "
+        "if [ \"$rc\" -ne 0 ]; then "
+        "  printf '\\n[alfredspoof] exited with code %s. Press Enter to close...' \"$rc\"; "
+        "  read -r _; "
+        "fi";
+
+    for (size_t i = 0; i < sizeof(terms) / sizeof(terms[0]); i++) {
+        if (!path_has_bin(terms[i][0])) continue;
+        char *targv[12];
+        int k = 0;
+        targv[k++] = (char *)terms[i][0];
+        targv[k++] = (char *)terms[i][1];
+        if (terms[i][2]) targv[k++] = (char *)terms[i][2];
+        targv[k++] = "sh";
+        targv[k++] = "-c";
+        targv[k++] = (char *)cmd;
+        targv[k++] = "alfredspoof";
+        targv[k++] = exe_path;
+        targv[k++] = NULL;
+        execvp(targv[0], targv);
+    }
+
+    if (path_has_bin("pkexec")) {
+        char *pargv[] = { "pkexec", exe_path, NULL };
+        execvp("pkexec", pargv);
+    }
+    return -1;
+}
+
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+
     spoof_config_t cfg;
     config_init_defaults(&cfg);
 
@@ -97,6 +185,7 @@ int main(int argc, char **argv) {
     int saw_mode = 0;
     int saw_connect = 0;
     int saw_nft = 0;
+    int saw_print_nft = 0;
     int saw_info_or_cleanup = 0;
     int tricks_cli = 0;
     int queue_cli = 0;
@@ -109,6 +198,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--mode") == 0) saw_mode = 1;
         else if (strcmp(argv[i], "--connect") == 0) saw_connect = 1;
         else if (strcmp(argv[i], "--nft") == 0 || strcmp(argv[i], "-n") == 0) saw_nft = 1;
+        else if (strcmp(argv[i], "--print-nft") == 0 || strcmp(argv[i], "-P") == 0) saw_print_nft = 1;
         else if (strcmp(argv[i], "--cleanup") == 0 || strcmp(argv[i], "-C") == 0 ||
                  strcmp(argv[i], "--cleanup-nfq") == 0 || strcmp(argv[i], "--cleanup-relay") == 0 ||
                  strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-V") == 0 ||
@@ -160,6 +250,7 @@ int main(int argc, char **argv) {
         OPT_TIMING,
         OPT_LISTEN,
         OPT_CONNECT,
+        OPT_INTERFACE,
         OPT_RELAY_MARK,
         OPT_DELAY_MS,
         OPT_ACK_TIMEOUT,
@@ -176,6 +267,7 @@ int main(int argc, char **argv) {
         { "timing",        required_argument, NULL, OPT_TIMING },
         { "listen",        required_argument, NULL, OPT_LISTEN },
         { "connect",       required_argument, NULL, OPT_CONNECT },
+        { "interface",     required_argument, NULL, OPT_INTERFACE },
         { "ports",         required_argument, NULL, 'p' },
         { "queue",         required_argument, NULL, 'q' },
         { "mark",          required_argument, NULL, 'm' },
@@ -233,6 +325,9 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "error: invalid --connect %s (expected HOST:PORT)\n", optarg);
                     return 1;
                 }
+                break;
+            case OPT_INTERFACE:
+                snprintf(cfg.interface, sizeof(cfg.interface), "%s", optarg);
                 break;
             case 'p': {
                 int n = config_parse_ports(optarg, cfg.ports, MAX_PORTS);
@@ -352,6 +447,12 @@ int main(int argc, char **argv) {
         }
         fputs(rules, stdout);
         return 0;
+    }
+
+    if (geteuid() != 0 && !saw_info_or_cleanup && !saw_print_nft && (auto_loaded || cfg.auto_nft)) {
+        (void)try_relaunch_elevated(argc, argv);
+        fprintf(stderr, "error: root privileges (CAP_NET_ADMIN / CAP_NET_RAW) required. Run: sudo %s\n", argv[0]);
+        return 1;
     }
 
     signal(SIGINT, on_signal);

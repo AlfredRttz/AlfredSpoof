@@ -39,6 +39,7 @@ void config_init_defaults(spoof_config_t *cfg) {
     snprintf(cfg->listen_host, sizeof(cfg->listen_host), "127.0.0.1");
     cfg->listen_port = 40443;
     cfg->connect_port = 443;
+    snprintf(cfg->interface, sizeof(cfg->interface), "auto");
 }
 
 static char *trim(char *s) {
@@ -308,6 +309,8 @@ static void apply_kv(
     } else if (strcasecmp(k, "CONNECT") == 0) {
         (void)config_parse_hostport(v, cfg->connect_host, sizeof(cfg->connect_host), &cfg->connect_port);
         *saw_relay_key = 1;
+    } else if (strcasecmp(k, "INTERFACE") == 0 || strcasecmp(k, "BIND_IFACE") == 0) {
+        snprintf(cfg->interface, sizeof(cfg->interface), "%s", v);
     } else if (strcasecmp(k, "AUTO_NFT") == 0) {
         cfg->auto_nft = atoi(v) ? 1 : 0;
     } else if (strcasecmp(k, "VERBOSE") == 0) {

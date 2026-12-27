@@ -2,8 +2,8 @@ CC ?= gcc
 CFLAGS ?= -O2 -Wall -Wextra -Werror -std=c11 -pthread
 LDFLAGS ?= -pthread
 
-SRCS = src/tls_craft.c src/packet_craft.c src/config.c src/flow_cache.c src/nfq.c src/relay.c src/main.c
-TEST_SRCS = src/tls_craft.c src/packet_craft.c src/config.c src/flow_cache.c src/nfq.c src/relay.c tests/test_suite.c
+SRCS = src/tls_craft.c src/packet_craft.c src/net_bypass.c src/config.c src/flow_cache.c src/nfq.c src/relay.c src/main.c
+TEST_SRCS = src/tls_craft.c src/packet_craft.c src/net_bypass.c src/config.c src/flow_cache.c src/nfq.c src/relay.c tests/test_suite.c
 
 all: alfredspoof
 
