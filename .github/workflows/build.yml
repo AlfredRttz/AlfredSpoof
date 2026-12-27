@@ -99,5 +99,7 @@ jobs:
           ls -lh
           TAG="alfredspoof-b${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" * \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "AlfredSpoof - Build #${GITHUB_RUN_NUMBER}" \
             --notes "Zero-dependency Linux NFQUEUE SNI Spoofing daemon (x86_64 static musl, aarch64, and Arch Linux .pkg.tar.zst)."
