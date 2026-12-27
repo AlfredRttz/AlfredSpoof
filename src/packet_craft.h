@@ -10,12 +10,14 @@
 #define TRICK_BADACK  (1u << 3)
 #define TRICK_BADSUM  (1u << 4)
 #define TRICK_BADMD5  (1u << 5)
+#define TRICK_PRESEQ  (1u << 6)
 #define TRICK_AUTO    (1u << 31)
 
 typedef struct {
     int family;             /* AF_INET or AF_INET6 */
     uint8_t src_ip[16];     /* 4 bytes used for v4, 16 for v6 */
     uint8_t dst_ip[16];
+    uint16_t orig_ip_id;    /* host byte order (IPv4 only) */
     uint8_t orig_ttl;
     uint16_t sport;         /* host byte order */
     uint16_t dport;         /* host byte order */

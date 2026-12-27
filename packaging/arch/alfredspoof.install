@@ -1,8 +1,19 @@
 post_install() {
     echo ">>> AlfredSpoof installed."
-    echo ">>> Edit /etc/alfredspoof/alfredspoof.conf if needed, then run:"
+    echo ">>>"
+    echo ">>> Mode 1 — Local TCP Relay Bridge (handshake ACK -> preseq decoy -> dup-ACK drop -> relay):"
+    echo ">>>   1. Edit /etc/alfredspoof/relay.conf (CONNECT_IP, CONNECT_PORT, FAKE_SNI, LISTEN_PORT)"
+    echo ">>>   2. sudo systemctl enable --now alfredspoof-relay"
+    echo ">>>   3. Point Xray / sing-box / Throne to 127.0.0.1:40443 (keep your real domain/SNI)"
+    echo ">>>"
+    echo ">>> Mode 2 — System-wide transparent NFQUEUE:"
     echo ">>>   sudo systemctl enable --now alfredspoof"
-    echo ">>> Uses an isolated nftables table (inet alfredspoof) with queue bypass."
+    echo ">>>   (Edit /etc/alfredspoof/alfredspoof.conf for TIMING=hello|handshake|both, TRICKS, TTL, etc.)"
+}
+
+post_upgrade() {
+    echo ">>> AlfredSpoof upgraded to v1.1.0 (added relay mode, preseq trick, handshake timing, X25519 key_share)."
+    echo ">>> Restart running services if active: sudo systemctl try-restart alfredspoof alfredspoof-relay"
 }
 
 pre_remove() {

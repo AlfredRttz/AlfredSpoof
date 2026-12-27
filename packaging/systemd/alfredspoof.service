@@ -1,12 +1,12 @@
 [Unit]
-Description=AlfredSpoof Linux NFQUEUE SNI Spoofing Daemon
+Description=AlfredSpoof Linux NFQUEUE SNI Spoofing Daemon (System-wide)
 After=network-online.target nftables.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/alfredspoof --config /etc/alfredspoof/alfredspoof.conf --nft
-ExecStopPost=-/usr/bin/alfredspoof --cleanup
+ExecStopPost=-/usr/bin/alfredspoof --cleanup-nfq
 Restart=on-failure
 RestartSec=2s
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN

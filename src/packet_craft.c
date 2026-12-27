@@ -94,6 +94,7 @@ int parse_tcp_packet(const uint8_t *pkt, size_t len, parsed_tcp_t *out) {
         if ((frag & 0x1FFFu) != 0 || (frag & 0x2000u) != 0) return -1; /* skip IP fragments */
         if (pkt[9] != IPPROTO_TCP) return -1;
         out->family = AF_INET;
+        out->orig_ip_id = read_be16(pkt + 4);
         out->orig_ttl = pkt[8];
         memcpy(out->src_ip, pkt + 12, 4);
         memcpy(out->dst_ip, pkt + 16, 4);
@@ -223,6 +224,9 @@ size_t craft_fake_tcp_packet(
 
     if (params->trick == TRICK_TTL) {
         ttl = (params->ttl >= 1 && params->ttl <= 64) ? params->ttl : 6;
+    } else if (params->trick == TRICK_PRESEQ) {
+        /* Exact left-edge overlap: ends at RCV.NXT (orig->seq), discarded cleanly with dup ACK. */
+        seq = orig->seq - (uint32_t)payload_len;
     } else if (params->trick == TRICK_BADSEQ) {
         int32_t off = (params->seq_offset != 0) ? params->seq_offset : -10000;
         seq = (uint32_t)((int64_t)seq + (int64_t)off);
@@ -243,10 +247,10 @@ size_t craft_fake_tcp_packet(
     memcpy(tcp + tcp_hdr_len, payload, payload_len);
 
     if (orig->family == AF_INET) {
+        uint16_t fake_id = orig->orig_ip_id ? (uint16_t)(orig->orig_ip_id + 1u) : 0x1337u;
         out[0] = 0x45;
         write_be16(out + 2, (uint16_t)total_len);
-        out[4] = 0x13;
-        out[5] = 0x37;
+        write_be16(out + 4, fake_id);
         out[6] = 0x40; /* DF */
         out[8] = ttl;
         out[9] = IPPROTO_TCP;

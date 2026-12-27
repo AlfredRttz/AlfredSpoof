@@ -1,22 +1,22 @@
 # Maintainer: AlfredRttz <https://github.com/AlfredRttz/AlfredSpoof>
 pkgname=alfredspoof
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
-pkgdesc='Zero-dependency Linux NFQUEUE SNI Spoofing engine (badts/PAWS, TTL, badseq, badack, badsum)'
+pkgdesc='Zero-dependency Linux NFQUEUE SNI Spoofing engine & local TCP relay bridge (preseq, badts/PAWS, TTL, badseq)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/AlfredRttz/AlfredSpoof'
 license=('MIT')
 depends=('glibc' 'nftables')
 makedepends=('gcc' 'make' 'git')
 options=('!debug')
-backup=('etc/alfredspoof/alfredspoof.conf')
+backup=('etc/alfredspoof/alfredspoof.conf' 'etc/alfredspoof/relay.conf')
 install='alfredspoof.install'
 source=("git+${url}.git")
 sha256sums=('SKIP')
 
 build() {
     cd "$srcdir/AlfredSpoof"
-    make CFLAGS="${CFLAGS:- -O2} -Wall -Wextra -Werror -std=c11" LDFLAGS="${LDFLAGS:-}"
+    make CFLAGS="${CFLAGS:- -O2} -Wall -Wextra -Werror -std=c11 -pthread" LDFLAGS="${LDFLAGS:-} -pthread"
 }
 
 check() {

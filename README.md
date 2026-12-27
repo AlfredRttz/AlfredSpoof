@@ -1,62 +1,78 @@
 # AlfredSpoof
 
-Zero-dependency **Linux** (Arch-first) C11 **SNI Spoofing** daemon using pure Linux **Netlink `NFQUEUE`** + raw IPv4/IPv6 packet injection — **no `libnetfilter_queue`, no `libpcap`, no `libnfnetlink`, and no Windows bloat**.
+Zero-dependency **Linux** (Arch-first) C11 **SNI Spoofing** daemon & **local TCP relay bridge** using pure Linux **Netlink `NFQUEUE`** + raw IPv4/IPv6 packet injection — **no `libnetfilter_queue`, no `libpcap`, no `libnfnetlink`, no Python, no WinDivert, and no Windows bloat**.
 
-## Features
+## Two Modes in One Tiny Binary
 
-- **System-wide & transparent:** Works for browsers, curl, git, Telegram, Xray/sing-box/Throne without configuring any proxy.
-- **Isolated `nftables` table (`inet alfredspoof`):**
-  - Never modifies your existing firewall rules.
-  - Uses `queue num 220 bypass` + `NFQA_CFG_F_FAIL_OPEN` so traffic never drops if the daemon stops or crashes.
-  - Anti-loop `SO_MARK` (`0x51500f`) rule + skips private/loopback/multicast subnets.
-  - Automatically cleaned up on `SIGINT`/`SIGTERM` or `--cleanup`.
-- **Multiple real Linux evasion tricks (`--tricks`):**
-  - `badts` (RFC 7323 PAWS): exact `seq`, shifted-back TCP timestamp (`TSval - 600000`). Dropped by modern Linux/CDN servers while DPI reads the fake SNI at the exact stream sequence.
-  - `ttl`: exact `seq` with low `IP_TTL` / `IPV6_HOPLIMIT` (default `6`). Expires after the DPI box and before the destination server.
-  - `badseq`: out-of-window fake `ClientHello` (`seq - 10000`).
-  - `badack`: exact `seq` with shifted `ACK` (`ack - 66000`).
-  - `badsum`: exact `seq` with inverted TCP checksum (opt-in; some NATs drop it).
-  - `badmd5`: bogus TCP MD5 signature option (opt-in only; only effective if the server rejects MD5 options).
-  - `auto` (default): `badts` (when the flow has TCP timestamps) + `ttl` + `badseq`.
-- **Realistic Chrome/BoringSSL TLS 1.3 decoy ClientHello:** GREASE, random 32B session ID, `supported_versions`, `supported_groups`, `ec_point_formats`, `signature_algorithms`, `psk_key_exchange_modes`, `ALPN (h2, http/1.1)`, optional exact-length RFC 7685 padding (`--match-len`).
-- **IPv4 + IPv6** support, `30s` flow cache (spoofs once per TLS flow), `--only-sni` / `--exclude-sni` suffix filters.
+### Mode 1: Local TCP Relay Bridge (`--mode relay`, `alfredspoof-relay.service`)
+Linux/Arch-native equivalent of the classic handshake-timed `wrong_seq` TCP relay bridge (like `patterniha/SNI-Spoofing`):
+1. Listens on `LISTEN_HOST:LISTEN_PORT` (default `127.0.0.1:40443`) and connects to `CONNECT_IP:CONNECT_PORT` (IPv4/IPv6 or hostname, marked with `SO_MARK 0x51500e`).
+2. Tracks the TCP 3-way handshake (`SYN` → `SYN-ACK` → `ACK`) via isolated `inet alfredspoof_relay` `nftables` rules (`meta length <= 128` — bulk data never enters `NFQUEUE`!).
+3. Waits `DELAY_MS` (default `1 ms`) after the final `ACK` — **before any real client data leaves the machine** — and injects a realistic **517-byte TLS 1.3 `ClientHello`** (`FAKE_SNI`, GREASE, X25519 `key_share`, ALPN, RFC 7685 padding) with **`preseq`** (`seq = syn_seq + 1 - len(fake_payload)`, exact left-edge overlap).
+4. Waits for the server's duplicate `ACK` (`seq == syn_ack_seq + 1`, `ack == syn_seq + 1`), **`NF_DROP`s** it so your local kernel never sees it, and **only then** relays real client ↔ server traffic!
+5. Accepts both `KEY=VALUE` (`/etc/alfredspoof/relay.conf`) and flat `config.json` files (`LISTEN_HOST`, `LISTEN_PORT`, `CONNECT_IP`, `CONNECT_PORT`, `FAKE_SNI`).
+
+### Mode 2: System-wide Transparent NFQUEUE (`--mode nfq`, `alfredspoof.service`)
+Works transparently without configuring a proxy:
+- `TIMING=hello` (default): spoofs on real TLS `ClientHello` (supports `ONLY_SNI` / `EXCLUDE_SNI` / `MATCH_LEN`).
+- `TIMING=handshake`: injects decoy `DELAY_MS` after the TCP 3-way handshake `ACK` for all connections to `PORTS`.
+- `TIMING=both`: spoofs at handshake `ACK`, with `ClientHello` fallback if the handshake was missed.
+- Uses isolated `inet alfredspoof` table with `queue num 220 bypass` + `NFQA_CFG_F_FAIL_OPEN` and `SO_MARK 0x51500f`.
+
+## Evasion Tricks (`--tricks`)
+- `preseq` (alias `wrong_seq`): exact left-edge overlap (`seq = orig_seq - fake_len`). Default in `relay` mode and part of `auto` in `nfq` mode.
+- `badts` (RFC 7323 PAWS): exact `seq`, shifted-back TCP timestamp (`TSval - 600000`).
+- `ttl`: exact `seq` with low `IP_TTL` / `IPV6_HOPLIMIT` (default `6`).
+- `badseq`: out-of-window `seq + SEQ_OFFSET` (default `-10000`).
+- `badack`: shifted `ACK` (`ack - 66000`).
+- `badsum`: inverted TCP checksum (opt-in).
+- `badmd5`: bogus TCP MD5 signature option (opt-in).
+- `auto`: `preseq` in `relay` mode; `preseq` + `badts` (when TCP timestamps exist) + `ttl` in `nfq` mode.
 
 ## Arch Linux Quick Start
 
-### Option 1: Install prebuilt package from GitHub Releases
+### Install from GitHub Releases
 ```bash
-sudo pacman -U alfredspoof-1.0.0-1-x86_64.pkg.tar.zst
+sudo pacman -U alfredspoof-1.1.0-1-x86_64.pkg.tar.zst
+```
+*(Or build with `cd packaging/arch && makepkg -si`.)*
+
+### Use Mode 1 (Relay Bridge — pair with Xray / sing-box / Throne / v2rayN)
+```bash
+sudo nano /etc/alfredspoof/relay.conf
+sudo systemctl enable --now alfredspoof-relay
+journalctl -u alfredspoof-relay -f
+```
+Then set your client outbound server to `127.0.0.1:40443` while keeping your real domain/SNI inside the client config.
+
+Or run directly with a `patterniha`-style `config.json`:
+```bash
+sudo alfredspoof --config config.json --nft --verbose
+```
+
+Or run directly from CLI flags:
+```bash
+sudo alfredspoof --mode relay --listen 127.0.0.1:40443 --connect 188.114.98.0:443 --sni auth.vercel.com --nft --verbose
+```
+
+### Use Mode 2 (System-wide Transparent NFQUEUE)
+```bash
+sudo nano /etc/alfredspoof/alfredspoof.conf
 sudo systemctl enable --now alfredspoof
 ```
 
-### Option 2: Build with `PKGBUILD`
+### Useful Commands
 ```bash
-cd packaging/arch
-makepkg -si
-sudo systemctl enable --now alfredspoof
+./alfredspoof --print-nft                                   # inspect nfq rules
+./alfredspoof --mode relay --connect 188.114.98.0:443 --print-nft
+sudo alfredspoof --cleanup                                  # remove both nftables tables
 ```
 
-### Option 3: Manual run (foreground)
+## Build & Test
 ```bash
-make && sudo ./alfredspoof --nft --verbose
-```
-
-Edit `/etc/alfredspoof/alfredspoof.conf` to customize `PORTS`, `TRICKS`, `TTL`, `SNI`, `EXCLUDE_SNI`, or `ONLY_SNI`, then:
-```bash
-sudo systemctl restart alfredspoof
-journalctl -u alfredspoof -f
-```
-
-To print the exact `nftables` ruleset without installing it:
-```bash
-./alfredspoof --print-nft
-```
-
-To remove the `nftables` table manually:
-```bash
-sudo alfredspoof --cleanup
+make test
+make
 ```
 
 ## License
-
 MIT

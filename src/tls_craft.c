@@ -203,6 +203,33 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
         put_u16(exts, &el, (uint16_t)sizeof(alpn));
         memcpy(exts + el, alpn, sizeof(alpn));
         el += sizeof(alpn);
+
+        /* extended_master_secret (0x0017), encrypt_then_mac (0x0016), session_ticket (0x0023) */
+        put_u16(exts, &el, 0x0017);
+        put_u16(exts, &el, 0);
+        put_u16(exts, &el, 0x0016);
+        put_u16(exts, &el, 0);
+        put_u16(exts, &el, 0x0023);
+        put_u16(exts, &el, 0);
+
+        /* renegotiation_info (0xff01) */
+        put_u16(exts, &el, 0xff01);
+        put_u16(exts, &el, 1);
+        exts[el++] = 0x00;
+
+        /* key_share (0x0033): GREASE + X25519 (32 random bytes) */
+        uint8_t ks[32];
+        spoof_random_bytes(ks, sizeof(ks));
+        put_u16(exts, &el, 0x0033);
+        put_u16(exts, &el, (uint16_t)(2 + 5 + 36));
+        put_u16(exts, &el, (uint16_t)(5 + 36));
+        put_u16(exts, &el, grease_grp);
+        put_u16(exts, &el, 1);
+        exts[el++] = 0x00;
+        put_u16(exts, &el, 0x001d);
+        put_u16(exts, &el, 32);
+        memcpy(exts + el, ks, sizeof(ks));
+        el += sizeof(ks);
     }
 
     size_t sid_len = full_browser ? 32 : 0;
@@ -221,7 +248,10 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
 
     size_t min_body = 2 + 32 + 1 + sid_len + 2 + cs_len + 2 + 2 + el;
     size_t min_total = 5 + 4 + min_body;
-    size_t desired = (target_len == 0) ? min_total : target_len;
+    size_t desired = target_len;
+    if (desired == 0) {
+        desired = (full_browser && 517 >= min_total + 4) ? 517 : min_total;
+    }
     if (desired > out_cap || desired > 16384 || desired < min_total) return 0;
 
     int add_pad = 0;
