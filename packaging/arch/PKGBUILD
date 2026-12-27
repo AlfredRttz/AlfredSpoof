@@ -1,0 +1,32 @@
+# Maintainer: AlfredRttz <https://github.com/AlfredRttz/AlfredSpoof>
+pkgname=alfredspoof
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Zero-dependency Linux NFQUEUE SNI Spoofing engine (badts/PAWS, TTL, badseq, badack, badsum)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/AlfredRttz/AlfredSpoof'
+license=('MIT')
+depends=('glibc' 'nftables')
+makedepends=('gcc' 'make' 'git')
+options=('!debug')
+backup=('etc/alfredspoof/alfredspoof.conf')
+install='alfredspoof.install'
+source=("git+${url}.git")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/AlfredSpoof"
+    make CFLAGS="${CFLAGS:- -O2} -Wall -Wextra -Werror -std=c11" LDFLAGS="${LDFLAGS:-}"
+}
+
+check() {
+    cd "$srcdir/AlfredSpoof"
+    make test
+}
+
+package() {
+    cd "$srcdir/AlfredSpoof"
+    make DESTDIR="$pkgdir" install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

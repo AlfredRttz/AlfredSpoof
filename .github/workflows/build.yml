@@ -1,0 +1,103 @@
+name: Build AlfredSpoof (Linux & Arch)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run unit tests
+        run: make test
+
+  build-linux:
+    name: Build Linux (x86_64 static musl & aarch64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross-compilers and musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev
+      - name: Build x86_64 static (musl) and aarch64
+        run: |
+          set -euo pipefail
+          mkdir -p dist /tmp/kinc
+          ln -sfn /usr/include/linux /tmp/kinc/linux
+          ln -sfn /usr/include/asm-generic /tmp/kinc/asm-generic
+          ln -sfn /usr/include/x86_64-linux-gnu/asm /tmp/kinc/asm
+          musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static \
+            -I/tmp/kinc \
+            src/tls_craft.c src/packet_craft.c src/config.c src/flow_cache.c src/nfq.c src/main.c \
+            -o dist/alfredspoof-linux-x86_64
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 \
+            src/tls_craft.c src/packet_craft.c src/config.c src/flow_cache.c src/nfq.c src/main.c \
+            -o dist/alfredspoof-linux-aarch64
+          strip dist/alfredspoof-linux-x86_64 || true
+          aarch64-linux-gnu-strip dist/alfredspoof-linux-aarch64 || true
+          ls -lh dist/
+          file dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binaries
+          path: dist/*
+
+  build-arch:
+    name: Build Arch Linux package (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install git, zstd, and nftables
+        run: pacman -Syu --noconfirm git zstd nftables
+      - uses: actions/checkout@v4
+      - name: Build .pkg.tar.zst with makepkg
+        run: |
+          set -euo pipefail
+          useradd -m builder
+          WORK=/tmp/pkgbuild
+          rm -rf "$WORK" && mkdir -p "$WORK" dist
+          cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
+          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.0.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
+          sed -i 's|source=.*|source=("AlfredSpoof-1.0.0.tar.gz")|' "$WORK/PKGBUILD"
+          chown -R builder:builder "$WORK"
+          su - builder -c "cd $WORK && makepkg -f --skipinteg"
+          cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
+          cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install dist/
+          ls -lh dist/
+          tar -tf dist/alfredspoof-*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: dist/*
+
+  release:
+    name: Publish Linux & Arch Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [ test, build-linux, build-arch ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          TAG="alfredspoof-b${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" * \
+            --title "AlfredSpoof - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "Zero-dependency Linux NFQUEUE SNI Spoofing daemon (x86_64 static musl, aarch64, and Arch Linux .pkg.tar.zst)."

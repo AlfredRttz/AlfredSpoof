@@ -1,0 +1,7 @@
+alfredspoof
+test_suite
+*.o
+*.pkg.tar.*
+*.tar.gz
+pkg/
+src-build/

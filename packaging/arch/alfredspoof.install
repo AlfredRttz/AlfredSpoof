@@ -1,0 +1,10 @@
+post_install() {
+    echo ">>> AlfredSpoof installed."
+    echo ">>> Edit /etc/alfredspoof/alfredspoof.conf if needed, then run:"
+    echo ">>>   sudo systemctl enable --now alfredspoof"
+    echo ">>> Uses an isolated nftables table (inet alfredspoof) with queue bypass."
+}
+
+pre_remove() {
+    /usr/bin/alfredspoof --cleanup >/dev/null 2>&1 || true
+}
