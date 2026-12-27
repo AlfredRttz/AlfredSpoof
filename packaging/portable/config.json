@@ -5,6 +5,7 @@
   "CONNECT_PORT": 443,
   "FAKE_SNI": "www.microsoft.com",
   "INTERFACE": "auto",
+  "BYPASS_MARK": "0x2024",
   "TRICKS": "preseq",
   "DELAY_MS": 1,
   "WAIT_ACK": 1,

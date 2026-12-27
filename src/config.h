@@ -22,6 +22,7 @@ typedef struct {
     uint16_t queue_num;
     uint32_t fwmark;
     uint32_t relay_mark;
+    uint32_t bypass_mark;   /* set after NFQ in relay mode (0x2024 bypasses sing-box/Throne auto_redirect) */
     uint32_t tricks;        /* bitmask of TRICK_* */
     uint8_t ttl;
     int32_t seq_offset;

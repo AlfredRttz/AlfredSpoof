@@ -190,27 +190,62 @@ int nft_format_relay_rules(
 ) {
     if (!cfg || !connect_ip_str || !connect_ip_str[0] || !buf || buf_cap == 0) return -1;
     const char *fam = (connect_family == AF_INET6) ? "ip6" : "ip";
-    int n = snprintf(
-        buf,
-        buf_cap,
-        "add table inet " NFT_TABLE_RELAY "\n"
-        "flush table inet " NFT_TABLE_RELAY "\n"
-        "add chain inet " NFT_TABLE_RELAY " output { type filter hook output priority mangle; policy accept; }\n"
-        "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x accept\n"
-        "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x %s daddr %s tcp dport %u meta length <= 128 queue num %u bypass\n"
-        "add chain inet " NFT_TABLE_RELAY " input { type filter hook input priority mangle; policy accept; }\n"
-        "add rule inet " NFT_TABLE_RELAY " input %s saddr %s tcp sport %u meta length <= 128 queue num %u bypass\n",
-        cfg->fwmark,
-        cfg->relay_mark,
-        fam,
-        connect_ip_str,
-        (unsigned)cfg->connect_port,
-        (unsigned)cfg->queue_num,
-        fam,
-        connect_ip_str,
-        (unsigned)cfg->connect_port,
-        (unsigned)cfg->queue_num
-    );
+    int n = 0;
+    if (cfg->bypass_mark != 0) {
+        /*
+         * Use `type route` so rewriting skb mark triggers rerouting away from TUN
+         * tables AND skips sing-box/Throne auto_redirect (output_prematch @ mangle+1,
+         * nat output @ mangle+2) which checks meta mark 0x2024.
+         */
+        n = snprintf(
+            buf,
+            buf_cap,
+            "add table inet " NFT_TABLE_RELAY "\n"
+            "flush table inet " NFT_TABLE_RELAY "\n"
+            "add chain inet " NFT_TABLE_RELAY " output { type route hook output priority mangle; policy accept; }\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x meta mark set 0x%x accept\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x %s daddr %s tcp dport %u meta length <= 128 queue num %u bypass\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x meta mark set 0x%x ct mark set 0x%x accept\n"
+            "add chain inet " NFT_TABLE_RELAY " input { type filter hook input priority mangle; policy accept; }\n"
+            "add rule inet " NFT_TABLE_RELAY " input %s saddr %s tcp sport %u meta length <= 128 queue num %u bypass\n",
+            cfg->fwmark,
+            cfg->bypass_mark,
+            cfg->relay_mark,
+            fam,
+            connect_ip_str,
+            (unsigned)cfg->connect_port,
+            (unsigned)cfg->queue_num,
+            cfg->relay_mark,
+            cfg->bypass_mark,
+            cfg->bypass_mark,
+            fam,
+            connect_ip_str,
+            (unsigned)cfg->connect_port,
+            (unsigned)cfg->queue_num
+        );
+    } else {
+        n = snprintf(
+            buf,
+            buf_cap,
+            "add table inet " NFT_TABLE_RELAY "\n"
+            "flush table inet " NFT_TABLE_RELAY "\n"
+            "add chain inet " NFT_TABLE_RELAY " output { type filter hook output priority mangle; policy accept; }\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x accept\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x %s daddr %s tcp dport %u meta length <= 128 queue num %u bypass\n"
+            "add chain inet " NFT_TABLE_RELAY " input { type filter hook input priority mangle; policy accept; }\n"
+            "add rule inet " NFT_TABLE_RELAY " input %s saddr %s tcp sport %u meta length <= 128 queue num %u bypass\n",
+            cfg->fwmark,
+            cfg->relay_mark,
+            fam,
+            connect_ip_str,
+            (unsigned)cfg->connect_port,
+            (unsigned)cfg->queue_num,
+            fam,
+            connect_ip_str,
+            (unsigned)cfg->connect_port,
+            (unsigned)cfg->queue_num
+        );
+    }
     return (n > 0 && (size_t)n < buf_cap) ? 0 : -1;
 }
 

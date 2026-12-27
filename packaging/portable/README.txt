@@ -1,4 +1,4 @@
-AlfredSpoof Portable v1.2.0 (Linux / Arch Linux)
+AlfredSpoof Portable v1.2.1 (Linux / Arch Linux)
 =================================================
 
 Zero-dependency ~150 KB static C11 binary (no Python, no WinDivert).

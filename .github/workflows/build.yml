@@ -77,8 +77,8 @@ jobs:
           WORK=/tmp/pkgbuild
           rm -rf "$WORK" && mkdir -p "$WORK" dist
           cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
-          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.2.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
-          sed -i 's|source=.*|source=("AlfredSpoof-1.2.0.tar.gz")|' "$WORK/PKGBUILD"
+          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.2.1.tar.gz" --transform='s,^\.,AlfredSpoof,' .
+          sed -i 's|source=.*|source=("AlfredSpoof-1.2.1.tar.gz")|' "$WORK/PKGBUILD"
           chown -R builder:builder "$WORK"
           su - builder -c "cd $WORK && makepkg -f --skipinteg"
           cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
@@ -112,5 +112,5 @@ jobs:
           gh release create "$TAG" * \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "AlfredSpoof v1.2.0 - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "Automatic VPN/TUN bypass (SO_BINDTODEVICE to physical NIC for outbound + raw decoys — works seamlessly with Throne/sing-box/Xray/v2rayN/Clash/WireGuard TUN), fixed portable double-click launcher (auto-terminal + sudo/pkexec), standalone static musl/aarch64 binaries, and Arch Linux .pkg.tar.zst."
+            --title "AlfredSpoof v1.2.1 - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "Automatic sing-box/Throne auto_redirect bypass (post-NFQ type-route meta/ct mark 0x2024) + physical NIC SO_BINDTODEVICE + fixed portable double-click launcher."

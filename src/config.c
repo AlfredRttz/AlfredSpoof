@@ -22,6 +22,7 @@ void config_init_defaults(spoof_config_t *cfg) {
     cfg->queue_num = 220;
     cfg->fwmark = 0x51500fu;
     cfg->relay_mark = 0x51500eu;
+    cfg->bypass_mark = 0x2024u;
     cfg->tricks = TRICK_AUTO;
     cfg->ttl = 6;
     cfg->seq_offset = -10000;
@@ -258,6 +259,8 @@ static void apply_kv(
         cfg->fwmark = (uint32_t)strtoul(v, NULL, 0);
     } else if (strcasecmp(k, "RELAY_MARK") == 0) {
         cfg->relay_mark = (uint32_t)strtoul(v, NULL, 0);
+    } else if (strcasecmp(k, "BYPASS_MARK") == 0) {
+        cfg->bypass_mark = (uint32_t)strtoul(v, NULL, 0);
     } else if (strcasecmp(k, "SNI") == 0 || strcasecmp(k, "FAKE_SNI") == 0) {
         snprintf(cfg->fake_sni, sizeof(cfg->fake_sni), "%s", v);
     } else if (strcasecmp(k, "TRICKS") == 0 || strcasecmp(k, "BYPASS_METHOD") == 0) {

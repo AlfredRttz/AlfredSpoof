@@ -12,7 +12,7 @@ post_install() {
 }
 
 post_upgrade() {
-    echo ">>> AlfredSpoof upgraded to v1.2.0 (auto-bypasses VPN/TUN via physical NIC binding + fixed portable launcher)."
+    echo ">>> AlfredSpoof upgraded to v1.2.1 (auto-bypasses sing-box/Throne auto_redirect via post-NFQ mark 0x2024 + physical NIC binding)."
     echo ">>> Restart running services if active: sudo systemctl try-restart alfredspoof alfredspoof-relay"
 }
 

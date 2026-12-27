@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ALFREDSPOOF_VERSION "1.2.0"
+#define ALFREDSPOOF_VERSION "1.2.1"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -41,6 +41,7 @@ static void print_usage(const char *prog) {
         "  --queue <num>          NFQUEUE number (default: 220 nfq / 221 relay)\n"
         "  --mark <hex|dec>       SO_MARK anti-loop fwmark for decoys (default: 0x51500f)\n"
         "  --relay-mark <hex|dec> SO_MARK fwmark for relay outbound sockets (default: 0x51500e)\n"
+        "  --bypass-mark <hex>    Post-NFQ mark to bypass sing-box/Throne auto_redirect (default: 0x2024, 0=off)\n"
         "  --tricks <list>        auto | preseq,badts,ttl,badseq,badack,badsum,badmd5\n"
         "  --sni <host>           Fake decoy SNI (default: random CDN pool)\n"
         "  --ttl <1-64>           Low TTL/HopLimit for ttl trick (default: 6)\n"
@@ -252,6 +253,7 @@ int main(int argc, char **argv) {
         OPT_CONNECT,
         OPT_INTERFACE,
         OPT_RELAY_MARK,
+        OPT_BYPASS_MARK,
         OPT_DELAY_MS,
         OPT_ACK_TIMEOUT,
         OPT_NO_WAIT_ACK,
@@ -272,6 +274,7 @@ int main(int argc, char **argv) {
         { "queue",         required_argument, NULL, 'q' },
         { "mark",          required_argument, NULL, 'm' },
         { "relay-mark",    required_argument, NULL, OPT_RELAY_MARK },
+        { "bypass-mark",   required_argument, NULL, OPT_BYPASS_MARK },
         { "tricks",        required_argument, NULL, 't' },
         { "sni",           required_argument, NULL, 's' },
         { "ttl",           required_argument, NULL, 'T' },
@@ -347,6 +350,9 @@ int main(int argc, char **argv) {
                 break;
             case OPT_RELAY_MARK:
                 cfg.relay_mark = (uint32_t)strtoul(optarg, NULL, 0);
+                break;
+            case OPT_BYPASS_MARK:
+                cfg.bypass_mark = (uint32_t)strtoul(optarg, NULL, 0);
                 break;
             case 't':
                 if (config_parse_tricks(optarg, &cfg.tricks) != 0) {
@@ -480,12 +486,12 @@ int main(int argc, char **argv) {
             }
         }
         fprintf(stderr,
-                "[alfredspoof] v%s relay running: listen=%s:%u -> connect=%s:%u queue=%u mark=0x%x relay_mark=0x%x tricks=%s delay=%dms wait_ack=%d strict=%d nft=%s sni=%s\n",
+                "[alfredspoof] v%s relay running: listen=%s:%u -> connect=%s:%u queue=%u mark=0x%x relay_mark=0x%x bypass_mark=0x%x tricks=%s delay=%dms wait_ack=%d strict=%d nft=%s sni=%s\n",
                 ALFREDSPOOF_VERSION,
                 cfg.listen_host, (unsigned)cfg.listen_port,
                 ip_str, (unsigned)cfg.connect_port,
                 (unsigned)cfg.queue_num,
-                cfg.fwmark, cfg.relay_mark,
+                cfg.fwmark, cfg.relay_mark, cfg.bypass_mark,
                 tricks_buf,
                 cfg.delay_ms, cfg.wait_ack, cfg.strict_ack,
                 cfg.auto_nft ? "auto" : "manual",

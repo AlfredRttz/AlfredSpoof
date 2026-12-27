@@ -195,9 +195,16 @@ static void test_config_json_and_nft_format(void) {
     char rules[4096];
     assert(nft_format_relay_rules(&jcfg, AF_INET, "188.114.98.0", rules, sizeof(rules)) == 0);
     assert(strstr(rules, "table inet alfredspoof_relay") != NULL);
-    assert(strstr(rules, "meta mark 0x51500f accept") != NULL);
+    assert(strstr(rules, "type route hook output priority mangle") != NULL);
+    assert(strstr(rules, "meta mark 0x51500f meta mark set 0x2024 accept") != NULL);
     assert(strstr(rules, "meta mark 0x51500e ip daddr 188.114.98.0 tcp dport 443") != NULL);
+    assert(strstr(rules, "meta mark 0x51500e meta mark set 0x2024 ct mark set 0x2024 accept") != NULL);
     assert(strstr(rules, "ip saddr 188.114.98.0 tcp sport 443 meta length <= 128 queue num 221 bypass") != NULL);
+
+    jcfg.bypass_mark = 0;
+    assert(nft_format_relay_rules(&jcfg, AF_INET, "188.114.98.0", rules, sizeof(rules)) == 0);
+    assert(strstr(rules, "meta mark 0x51500f accept") != NULL);
+    jcfg.bypass_mark = 0x2024u;
 
     assert(nft_format_relay_rules(&jcfg, AF_INET6, "2606:4700::1", rules, sizeof(rules)) == 0);
     assert(strstr(rules, "ip6 daddr 2606:4700::1") != NULL);
