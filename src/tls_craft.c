@@ -97,7 +97,10 @@ void spoof_random_bytes(uint8_t *buf, size_t len) {
     }
     if (i < len) {
         uint64_t v = rng_next_u64();
-        memcpy(buf + i, &v, len - i);
+        while (i < len) {
+            buf[i++] = (uint8_t)(v & 0xFFu);
+            v >>= 8;
+        }
     }
 }
 
