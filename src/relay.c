@@ -21,8 +21,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define RELAY_BUF_SZ 16384u
-#define RELAY_PENDING_CAP 256
+#define RELAY_BUF_SZ 65536u
+#define RELAY_PENDING_CAP 512
 
 typedef struct {
     int used;
@@ -31,7 +31,7 @@ typedef struct {
     uint64_t gen_id;
     int need_wait_ack;
     parsed_tcp_t orig;
-    uint8_t decoy[1600];
+    uint8_t decoy[2048];
     size_t decoy_len;
     char fake_sni[256];
     char out_iface[16];
@@ -254,10 +254,6 @@ static int relay_flush_pending(
             /* Mark fake_sent before unlocking so the very next dup ACK matches cleanly. */
             s->fake_sent = 1;
             s->deadline_ms = now_ms + (uint64_t)(cfg->ack_timeout_ms > 0 ? cfg->ack_timeout_ms : 2000);
-            if (!pq[i].need_wait_ack) {
-                s->state = RS_READY;
-                need_wake = 1;
-            }
         }
         pthread_mutex_unlock(&rt->lock);
 
@@ -278,15 +274,19 @@ static int relay_flush_pending(
                 }
             }
             if (spoofed_any && rt->stats) rt->stats->spoofed++;
-            if (!spoofed_any) {
-                pthread_mutex_lock(&rt->lock);
-                relay_slot_t *s2 = &rt->slots[pq[i].slot_idx];
-                if (s2->gen_id == pq[i].gen_id && s2->state == RS_WAIT_FAKE_ACK) {
+
+            pthread_mutex_lock(&rt->lock);
+            relay_slot_t *s2 = &rt->slots[pq[i].slot_idx];
+            if (s2->gen_id == pq[i].gen_id && s2->state == RS_WAIT_FAKE_ACK) {
+                if (!spoofed_any) {
                     s2->state = cfg->strict_ack ? RS_FAILED : RS_READY;
                     need_wake = 1;
+                } else if (!pq[i].need_wait_ack) {
+                    s2->state = RS_READY;
+                    need_wake = 1;
                 }
-                pthread_mutex_unlock(&rt->lock);
             }
+            pthread_mutex_unlock(&rt->lock);
             if (need_wake) wake_relay_loop(rt);
         }
 
@@ -343,7 +343,7 @@ static void *relay_nfq_thread(void *arg) {
     pthread_cond_signal(&ctx->init_cv);
     pthread_mutex_unlock(&ctx->init_mu);
 
-    uint8_t recv_buf[8192];
+    uint8_t recv_buf[65536];
     while (!ctx->stop_flag || !(*ctx->stop_flag)) {
         uint64_t now_ms = spoof_monotonic_ms();
         int timeout_ms = relay_flush_pending(cfg, rt, &rs, pq, now_ms);
@@ -394,8 +394,13 @@ static void *relay_nfq_thread(void *arg) {
                             verdict = act.verdict;
                         }
 
-                        /* Send verdict before injecting decoy so the real ACK leaves first. */
-                        nfq_send_verdict(nfq_fd, cfg->queue_num, meta.pkt_id_be, verdict, &seq);
+                        /* Send verdict before injecting decoy so the real ACK leaves first.
+                         * Explicitly attach NFQA_MARK = bypass_mark on outbound NF_ACCEPT so
+                         * sing-box/Throne auto_redirect never re-captures reinjected packets! */
+                        uint32_t out_mark = (verdict == NF_ACCEPT && meta.hook == NF_INET_LOCAL_OUT)
+                            ? cfg->bypass_mark
+                            : 0u;
+                        nfq_send_verdict_mark(nfq_fd, cfg->queue_num, meta.pkt_id_be, verdict, out_mark, &seq);
 
                         if (act.wake_relay) wake_relay_loop(rt);
 
@@ -408,9 +413,12 @@ static void *relay_nfq_thread(void *arg) {
                             }
                             pthread_mutex_unlock(&rt->lock);
 
-                            const char *fake_sni = cfg->fake_sni[0] ? cfg->fake_sni : spoof_pick_default_sni();
-                            uint8_t decoy_buf[1600];
-                            size_t dlen = tls_build_decoy_hello(fake_sni, decoy_buf, sizeof(decoy_buf), 0);
+                            char fake_sni[256];
+                            spoof_pick_sni(cfg->fake_sni, fake_sni, sizeof(fake_sni));
+                            uint8_t decoy_buf[2048];
+                            size_t dlen = tls_build_decoy_hello_ex(
+                                fake_sni, cfg->decoy_profile, decoy_buf, sizeof(decoy_buf), 0
+                            );
                             if (dlen > 0) {
                                 uint32_t tricks = spoof_resolve_tricks(cfg, &pkt);
                                 uint64_t due = now_ms + (uint64_t)(cfg->delay_ms > 0 ? cfg->delay_ms : 0);
@@ -643,6 +651,10 @@ static int accept_relay_conn(
     tune_tcp_socket(sfd);
 
     if (bind(sfd, (struct sockaddr *)&local_ss, local_len) != 0) {
+        if (cfg->verbose) {
+            fprintf(stderr, "[alfredspoof] relay bind failed (iface=%s): %s\n",
+                    out_iface[0] ? out_iface : "default", strerror(errno));
+        }
         close(sfd);
         close(cfd);
         return -1;
@@ -699,6 +711,9 @@ static int accept_relay_conn(
 
     int crc = connect(sfd, (struct sockaddr *)connect_ss, connect_len);
     if (crc < 0 && errno != EINPROGRESS) {
+        if (cfg->verbose) {
+            fprintf(stderr, "[alfredspoof] relay connect failed: %s\n", strerror(errno));
+        }
         close_slot(rt, slot_idx);
         return -1;
     }
@@ -762,7 +777,7 @@ int relay_run(const spoof_config_t *cfg, volatile sig_atomic_t *stop_flag, spoof
     int one = 1;
     (void)setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     if (bind(listen_fd, (struct sockaddr *)&listen_ss, listen_len) != 0 ||
-        listen(listen_fd, 128) != 0) {
+        listen(listen_fd, 512) != 0) {
         fprintf(stderr, "error: failed to bind/listen on %s:%u: %s\n",
                 cfg->listen_host, (unsigned)cfg->listen_port, strerror(errno));
         close(listen_fd);

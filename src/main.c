@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ALFREDSPOOF_VERSION "1.2.1"
+#define ALFREDSPOOF_VERSION "1.3.0"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -43,7 +43,8 @@ static void print_usage(const char *prog) {
         "  --relay-mark <hex|dec> SO_MARK fwmark for relay outbound sockets (default: 0x51500e)\n"
         "  --bypass-mark <hex>    Post-NFQ mark to bypass sing-box/Throne auto_redirect (default: 0x2024, 0=off)\n"
         "  --tricks <list>        auto | preseq,badts,ttl,badseq,badack,badsum,badmd5\n"
-        "  --sni <host>           Fake decoy SNI (default: random CDN pool)\n"
+        "  --sni <host[,host2]>   Fake decoy SNI or comma-separated pool (default: CDN pool)\n"
+        "  --decoy-profile <P>    Decoy ClientHello: chrome (517B) | pq (ML-KEM) | compact\n"
         "  --ttl <1-64>           Low TTL/HopLimit for ttl trick (default: 6)\n"
         "  --seq-offset <int>     Sequence offset for badseq trick (default: -10000)\n"
         "  --ts-delta <uint>      Past TCP timestamp delta for badts/PAWS (default: 600000)\n"
@@ -54,7 +55,7 @@ static void print_usage(const char *prog) {
         "  --ack-timeout <ms>     Dup-ACK wait timeout in relay mode (default: 2000)\n"
         "  --no-wait-ack          Relay immediately after injecting decoy\n"
         "  --strict-ack           Abort relay connection if dup-ACK times out\n"
-        "  --max-conns <1-256>    Max concurrent relay connections (default: 256)\n"
+        "  --max-conns <1-512>    Max concurrent relay connections (default: 512)\n"
         "  --exclude-sni <list>   Skip matching domains (nfq hello mode)\n"
         "  --only-sni <list>      Spoof only matching domains (nfq hello mode)\n"
         "  --nft                  Auto-install & remove isolated nftables table\n"
@@ -259,6 +260,7 @@ int main(int argc, char **argv) {
         OPT_NO_WAIT_ACK,
         OPT_STRICT_ACK,
         OPT_MAX_CONNS,
+        OPT_DECOY_PROFILE,
         OPT_CLEANUP_NFQ,
         OPT_CLEANUP_RELAY,
     };
@@ -277,6 +279,7 @@ int main(int argc, char **argv) {
         { "bypass-mark",   required_argument, NULL, OPT_BYPASS_MARK },
         { "tricks",        required_argument, NULL, 't' },
         { "sni",           required_argument, NULL, 's' },
+        { "decoy-profile", required_argument, NULL, OPT_DECOY_PROFILE },
         { "ttl",           required_argument, NULL, 'T' },
         { "seq-offset",    required_argument, NULL, 'S' },
         { "ts-delta",      required_argument, NULL, 'D' },
@@ -364,6 +367,12 @@ int main(int argc, char **argv) {
             case 's':
                 snprintf(cfg.fake_sni, sizeof(cfg.fake_sni), "%s", optarg);
                 break;
+            case OPT_DECOY_PROFILE:
+                if (config_parse_decoy_profile(optarg, &cfg.decoy_profile) != 0) {
+                    fprintf(stderr, "error: invalid --decoy-profile %s (use chrome, pq, or compact)\n", optarg);
+                    return 1;
+                }
+                break;
             case 'T': {
                 int t = atoi(optarg);
                 if (t < 1 || t > 64) { fprintf(stderr, "error: --ttl must be 1..64\n"); return 1; }
@@ -402,7 +411,7 @@ int main(int argc, char **argv) {
             case OPT_STRICT_ACK: cfg.strict_ack = 1; break;
             case OPT_MAX_CONNS: {
                 int m = atoi(optarg);
-                if (m < 1 || m > 256) { fprintf(stderr, "error: --max-conns must be 1..256\n"); return 1; }
+                if (m < 1 || m > 512) { fprintf(stderr, "error: --max-conns must be 1..512\n"); return 1; }
                 cfg.max_conns = m;
                 break;
             }

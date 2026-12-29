@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "config.h"
 #include "packet_craft.h"
+#include "tls_craft.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -30,11 +31,12 @@ void config_init_defaults(spoof_config_t *cfg) {
     cfg->ack_delta = 66000u;
     cfg->repeat = 1;
     cfg->match_len = 0;
+    cfg->decoy_profile = DECOY_PROFILE_CHROME;
     cfg->delay_ms = 1;
     cfg->ack_timeout_ms = 2000;
     cfg->wait_ack = 1;
     cfg->strict_ack = 0;
-    cfg->max_conns = 256;
+    cfg->max_conns = 512;
     cfg->auto_nft = 0;
     cfg->verbose = 0;
     snprintf(cfg->listen_host, sizeof(cfg->listen_host), "127.0.0.1");
@@ -85,6 +87,23 @@ int config_parse_timing(const char *s, int *out_timing) {
     }
     if (strcasecmp(s, "both") == 0) {
         *out_timing = TIMING_BOTH;
+        return 0;
+    }
+    return -1;
+}
+
+int config_parse_decoy_profile(const char *s, int *out_profile) {
+    if (!s || !out_profile) return -1;
+    if (strcasecmp(s, "chrome") == 0 || strcasecmp(s, "default") == 0) {
+        *out_profile = DECOY_PROFILE_CHROME;
+        return 0;
+    }
+    if (strcasecmp(s, "pq") == 0 || strcasecmp(s, "mlkem") == 0 || strcasecmp(s, "chrome-pq") == 0) {
+        *out_profile = DECOY_PROFILE_PQ;
+        return 0;
+    }
+    if (strcasecmp(s, "compact") == 0 || strcasecmp(s, "small") == 0 || strcasecmp(s, "min") == 0) {
+        *out_profile = DECOY_PROFILE_COMPACT;
         return 0;
     }
     return -1;
@@ -279,6 +298,8 @@ static void apply_kv(
         if (r >= 1 && r <= 8) cfg->repeat = r;
     } else if (strcasecmp(k, "MATCH_LEN") == 0) {
         cfg->match_len = atoi(v) ? 1 : 0;
+    } else if (strcasecmp(k, "DECOY_PROFILE") == 0) {
+        (void)config_parse_decoy_profile(v, &cfg->decoy_profile);
     } else if (strcasecmp(k, "DELAY_MS") == 0) {
         int d = atoi(v);
         if (d >= 0 && d <= 500) cfg->delay_ms = d;
@@ -291,7 +312,7 @@ static void apply_kv(
         cfg->strict_ack = atoi(v) ? 1 : 0;
     } else if (strcasecmp(k, "MAX_CONNS") == 0) {
         int m = atoi(v);
-        if (m >= 1 && m <= 256) cfg->max_conns = m;
+        if (m >= 1 && m <= 512) cfg->max_conns = m;
     } else if (strcasecmp(k, "LISTEN_HOST") == 0) {
         snprintf(cfg->listen_host, sizeof(cfg->listen_host), "%s", v);
         *saw_relay_key = 1;
@@ -383,7 +404,7 @@ int config_load_file(spoof_config_t *cfg, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
 
-    char whole[8192];
+    char whole[16384];
     size_t got = fread(whole, 1, sizeof(whole) - 1, f);
     fclose(f);
     whole[got] = '\0';

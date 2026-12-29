@@ -18,9 +18,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define HS_CACHE_CAP 512
+#define HS_CACHE_CAP 1024
 #define HS_CACHE_TTL_MS 15000u
-#define PENDING_CAP 256
+#define PENDING_CAP 512
 
 typedef struct {
     int used;
@@ -39,7 +39,7 @@ typedef struct {
     int used;
     uint64_t send_at_ms;
     parsed_tcp_t orig;
-    uint8_t decoy[1600];
+    uint8_t decoy[2048];
     size_t decoy_len;
     char fake_sni[256];
     uint32_t tricks;
@@ -193,27 +193,32 @@ int nft_format_relay_rules(
     int n = 0;
     if (cfg->bypass_mark != 0) {
         /*
-         * Use `type route` so rewriting skb mark triggers rerouting away from TUN
-         * tables AND skips sing-box/Throne auto_redirect (output_prematch @ mangle+1,
-         * nat output @ mangle+2) which checks meta mark 0x2024.
+         * Priority -160 (mangle - 10) runs strictly before sing-box/Throne auto_redirect
+         * (mangle=-150, output_prematch=-149, nat output=-100).
+         * CRITICAL: `meta mark set` and `ct mark set` MUST appear BEFORE `queue` in the
+         * same rule because `NF_QUEUE` exits the nftables chain immediately and `nf_reinject`
+         * skips any subsequent rules in this chain!
          */
         n = snprintf(
             buf,
             buf_cap,
             "add table inet " NFT_TABLE_RELAY "\n"
             "flush table inet " NFT_TABLE_RELAY "\n"
-            "add chain inet " NFT_TABLE_RELAY " output { type route hook output priority mangle; policy accept; }\n"
-            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x meta mark set 0x%x accept\n"
-            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x %s daddr %s tcp dport %u meta length <= 128 queue num %u bypass\n"
+            "add chain inet " NFT_TABLE_RELAY " output { type route hook output priority -160; policy accept; }\n"
             "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x meta mark set 0x%x ct mark set 0x%x accept\n"
-            "add chain inet " NFT_TABLE_RELAY " input { type filter hook input priority mangle; policy accept; }\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x %s daddr %s tcp dport %u meta length <= 128 meta mark set 0x%x ct mark set 0x%x queue num %u bypass\n"
+            "add rule inet " NFT_TABLE_RELAY " output meta mark 0x%x meta mark set 0x%x ct mark set 0x%x accept\n"
+            "add chain inet " NFT_TABLE_RELAY " input { type filter hook input priority -160; policy accept; }\n"
             "add rule inet " NFT_TABLE_RELAY " input %s saddr %s tcp sport %u meta length <= 128 queue num %u bypass\n",
             cfg->fwmark,
+            cfg->bypass_mark,
             cfg->bypass_mark,
             cfg->relay_mark,
             fam,
             connect_ip_str,
             (unsigned)cfg->connect_port,
+            cfg->bypass_mark,
+            cfg->bypass_mark,
             (unsigned)cfg->queue_num,
             cfg->relay_mark,
             cfg->bypass_mark,
@@ -361,7 +366,7 @@ int nfq_open_queue(uint16_t queue_num, uint32_t copy_range, uint32_t *seq) {
     int nfq_fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_NETFILTER);
     if (nfq_fd < 0) return -1;
 
-    int rcvbuf = 4 * 1024 * 1024;
+    int rcvbuf = 8 * 1024 * 1024;
     (void)setsockopt(nfq_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
 
     struct sockaddr_nl local;
@@ -380,8 +385,15 @@ int nfq_open_queue(uint16_t queue_num, uint32_t copy_range, uint32_t *seq) {
     return nfq_fd;
 }
 
-void nfq_send_verdict(int fd, uint16_t queue_num, uint32_t pkt_id_be, uint32_t verdict, uint32_t *seq) {
-    uint8_t buf[128];
+void nfq_send_verdict_mark(
+    int fd,
+    uint16_t queue_num,
+    uint32_t pkt_id_be,
+    uint32_t verdict,
+    uint32_t mark,
+    uint32_t *seq
+) {
+    uint8_t buf[160];
     memset(buf, 0, sizeof(buf));
     struct nlmsghdr *nlh = (struct nlmsghdr *)buf;
     struct nfgenmsg *nfg = (struct nfgenmsg *)(buf + NLMSG_HDRLEN);
@@ -400,12 +412,20 @@ void nfq_send_verdict(int fd, uint16_t queue_num, uint32_t pkt_id_be, uint32_t v
 
     size_t off = NLMSG_HDRLEN + NLMSG_ALIGN(sizeof(*nfg));
     off = append_nla(buf, off, NFQA_VERDICT_HDR, &vh, sizeof(vh));
+    if (mark != 0 && verdict == NF_ACCEPT) {
+        uint32_t mark_be = htonl(mark);
+        off = append_nla(buf, off, NFQA_MARK, &mark_be, sizeof(mark_be));
+    }
     nlh->nlmsg_len = (uint32_t)off;
 
     struct sockaddr_nl dst;
     memset(&dst, 0, sizeof(dst));
     dst.nl_family = AF_NETLINK;
     (void)sendto(fd, buf, off, 0, (struct sockaddr *)&dst, sizeof(dst));
+}
+
+void nfq_send_verdict(int fd, uint16_t queue_num, uint32_t pkt_id_be, uint32_t verdict, uint32_t *seq) {
+    nfq_send_verdict_mark(fd, queue_num, pkt_id_be, verdict, 0, seq);
 }
 
 void nfq_parse_attrs(uint8_t *attr_ptr, size_t attr_rem, nfq_pkt_meta_t *out) {
@@ -466,7 +486,7 @@ size_t spoof_inject_decoy(
     const uint32_t order[] = {
         TRICK_PRESEQ, TRICK_BADTS, TRICK_TTL, TRICK_BADSEQ, TRICK_BADACK, TRICK_BADSUM, TRICK_BADMD5
     };
-    uint8_t raw_buf[2200];
+    uint8_t raw_buf[4096];
     size_t injected_here = 0;
 
     for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
@@ -494,6 +514,10 @@ size_t spoof_inject_decoy(
                 }
             } else {
                 if (stats) stats->inject_errors++;
+                if (cfg->verbose) {
+                    fprintf(stderr, "[alfredspoof] inject error trick=0x%x len=%zu: %s\n",
+                            bit, raw_len, strerror(errno));
+                }
             }
         }
     }
@@ -537,15 +561,20 @@ void nfq_process_payload(
 
     uint32_t active_mask = spoof_resolve_tricks(cfg, &pkt);
     int rounds = (cfg->repeat >= 1 && cfg->repeat <= 8) ? cfg->repeat : 1;
-    uint8_t decoy_buf[2048];
+    uint8_t decoy_buf[4096];
     int spoofed_any = 0;
 
     for (int r = 0; r < rounds; r++) {
-        const char *fake_sni = cfg->fake_sni[0] ? cfg->fake_sni : spoof_pick_default_sni();
+        char fake_sni[256];
+        spoof_pick_sni(cfg->fake_sni, fake_sni, sizeof(fake_sni));
         size_t target_len = cfg->match_len ? pkt.payload_len : 0;
-        size_t decoy_len = tls_build_decoy_hello(fake_sni, decoy_buf, sizeof(decoy_buf), target_len);
+        size_t decoy_len = tls_build_decoy_hello_ex(
+            fake_sni, cfg->decoy_profile, decoy_buf, sizeof(decoy_buf), target_len
+        );
         if (decoy_len == 0) {
-            decoy_len = tls_build_decoy_hello(fake_sni, decoy_buf, sizeof(decoy_buf), 0);
+            decoy_len = tls_build_decoy_hello_ex(
+                fake_sni, cfg->decoy_profile, decoy_buf, sizeof(decoy_buf), 0
+            );
         }
         if (decoy_len == 0) continue;
 
@@ -696,7 +725,7 @@ int nfq_run_loop(const spoof_config_t *cfg, volatile sig_atomic_t *stop_flag, sp
         }
     }
 
-    uint8_t recv_buf[8192];
+    uint8_t recv_buf[65536];
     while (!stop_flag || !(*stop_flag)) {
         uint64_t now_ms = spoof_monotonic_ms();
         int timeout_ms = pq ? pending_flush(cfg, &rs, pq, now_ms, stats) : 250;
@@ -781,9 +810,12 @@ int nfq_run_loop(const spoof_config_t *cfg, volatile sig_atomic_t *stop_flag, sp
                                             if (stats) stats->packets++;
                                             (void)flow_cache_seen_or_add(&fc, &pkt, time(NULL));
 
-                                            const char *fake_sni = cfg->fake_sni[0] ? cfg->fake_sni : spoof_pick_default_sni();
-                                            uint8_t decoy_buf[1600];
-                                            size_t dlen = tls_build_decoy_hello(fake_sni, decoy_buf, sizeof(decoy_buf), 0);
+                                            char fake_sni[256];
+                                            spoof_pick_sni(cfg->fake_sni, fake_sni, sizeof(fake_sni));
+                                            uint8_t decoy_buf[2048];
+                                            size_t dlen = tls_build_decoy_hello_ex(
+                                                fake_sni, cfg->decoy_profile, decoy_buf, sizeof(decoy_buf), 0
+                                            );
                                             if (dlen > 0) {
                                                 uint32_t active = spoof_resolve_tricks(cfg, &pkt);
                                                 uint64_t due = now_ms + (uint64_t)(cfg->delay_ms > 0 ? cfg->delay_ms : 0);

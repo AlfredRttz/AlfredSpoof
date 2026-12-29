@@ -52,10 +52,30 @@ static void test_tls_decoy_and_parse(void) {
     assert(strcmp(info.sni_host, "auth.vercel.com") == 0);
 
     /* Explicit compact target_len still works cleanly. */
-    size_t n2 = tls_build_decoy_hello("cdn.example.net", buf, sizeof(buf), 280);
-    assert(n2 == 280);
+    size_t n2 = tls_build_decoy_hello("cdn.example.net", buf, sizeof(buf), 320);
+    assert(n2 == 320);
     assert(tls_parse_client_hello(buf, n2, &info) == 1);
     assert(strcmp(info.sni_host, "cdn.example.net") == 0);
+
+    /* PQ hybrid X25519MLKEM768 decoy profile and compact profile. */
+    uint8_t pq_buf[2500];
+    size_t npq = tls_build_decoy_hello_ex("www.cloudflare.com", DECOY_PROFILE_PQ, pq_buf, sizeof(pq_buf), 0);
+    assert(npq > 1400 && npq < 2048);
+    assert(has_tls_ext(pq_buf, npq, 0x0033));
+    assert(tls_parse_client_hello(pq_buf, npq, &info) == 1);
+    assert(strcmp(info.sni_host, "www.cloudflare.com") == 0);
+
+    size_t ncmp = tls_build_decoy_hello_ex("cdn.jsdelivr.net", DECOY_PROFILE_COMPACT, buf, sizeof(buf), 0);
+    assert(ncmp > 60 && ncmp < 200);
+    assert(tls_parse_client_hello(buf, ncmp, &info) == 1);
+    assert(strcmp(info.sni_host, "cdn.jsdelivr.net") == 0);
+
+    /* Comma-separated custom SNI pool selection. */
+    char picked[128];
+    spoof_pick_sni("a.example.com, b.example.com", picked, sizeof(picked));
+    assert(strcmp(picked, "a.example.com") == 0 || strcmp(picked, "b.example.com") == 0);
+    spoof_pick_sni("www.microsoft.com", picked, sizeof(picked));
+    assert(strcmp(picked, "www.microsoft.com") == 0);
     printf("PASS test_tls_decoy_and_parse\n");
 }
 
@@ -195,11 +215,22 @@ static void test_config_json_and_nft_format(void) {
     char rules[4096];
     assert(nft_format_relay_rules(&jcfg, AF_INET, "188.114.98.0", rules, sizeof(rules)) == 0);
     assert(strstr(rules, "table inet alfredspoof_relay") != NULL);
-    assert(strstr(rules, "type route hook output priority mangle") != NULL);
-    assert(strstr(rules, "meta mark 0x51500f meta mark set 0x2024 accept") != NULL);
-    assert(strstr(rules, "meta mark 0x51500e ip daddr 188.114.98.0 tcp dport 443") != NULL);
+    assert(strstr(rules, "type route hook output priority -160") != NULL);
+    assert(strstr(rules, "meta mark 0x51500f meta mark set 0x2024 ct mark set 0x2024 accept") != NULL);
+    assert(strstr(rules, "meta mark 0x51500e ip daddr 188.114.98.0 tcp dport 443 meta length <= 128 meta mark set 0x2024 ct mark set 0x2024 queue num 221 bypass") != NULL);
     assert(strstr(rules, "meta mark 0x51500e meta mark set 0x2024 ct mark set 0x2024 accept") != NULL);
     assert(strstr(rules, "ip saddr 188.114.98.0 tcp sport 443 meta length <= 128 queue num 221 bypass") != NULL);
+
+    /* Ensure mark rewrite appears strictly BEFORE queue in the output rule! */
+    const char *mpos = strstr(rules, "tcp dport 443 meta length <= 128 meta mark set 0x2024");
+    const char *qpos = strstr(rules, "queue num 221 bypass");
+    assert(mpos != NULL && qpos != NULL && mpos < qpos);
+
+    int dp = -1;
+    assert(config_parse_decoy_profile("pq", &dp) == 0 && dp == DECOY_PROFILE_PQ);
+    assert(config_parse_decoy_profile("compact", &dp) == 0 && dp == DECOY_PROFILE_COMPACT);
+    assert(config_parse_decoy_profile("chrome", &dp) == 0 && dp == DECOY_PROFILE_CHROME);
+    assert(config_parse_decoy_profile("invalid", &dp) != 0);
 
     jcfg.bypass_mark = 0;
     assert(nft_format_relay_rules(&jcfg, AF_INET, "188.114.98.0", rules, sizeof(rules)) == 0);
@@ -333,8 +364,8 @@ static void test_flow_cache_and_nfq_pipeline(void) {
     cfg.exclude_count = config_parse_domains("skip.example", cfg.exclude_sni, MAX_DOMAINS);
 
     uint8_t hello[512];
-    size_t hlen = tls_build_decoy_hello("target.example", hello, sizeof(hello), 280);
-    assert(hlen == 280);
+    size_t hlen = tls_build_decoy_hello("target.example", hello, sizeof(hello), 320);
+    assert(hlen == 320);
 
     parsed_tcp_t orig;
     memset(&orig, 0, sizeof(orig));

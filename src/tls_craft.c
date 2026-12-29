@@ -1,8 +1,11 @@
 #define _GNU_SOURCE
 #include "tls_craft.h"
 
+#include <ctype.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/random.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -15,6 +18,8 @@ static const char *DEFAULT_SNIS[] = {
     "dl.google.com",
     "www.microsoft.com",
     "www.apple.com",
+    "assets.github.com",
+    "static.cloudflareinsights.com",
 };
 
 static const uint16_t GREASE_VALUES[] = {
@@ -22,40 +27,134 @@ static const uint16_t GREASE_VALUES[] = {
     0x8a8a, 0x9a9a, 0xaaaa, 0xbaba, 0xcaca, 0xdada, 0xeaea, 0xfafa,
 };
 
+/* Thread-local xoshiro256** seeded once from kernel getrandom() / /dev/urandom:
+ * eliminates repeated open/read/close syscalls on every handshake. */
+static _Thread_local int g_rng_seeded = 0;
+static _Thread_local uint64_t g_rng_s[4];
+
+static uint64_t rotl64(uint64_t x, int k) {
+    return (x << k) | (x >> (64 - k));
+}
+
+static void rng_seed_once(void) {
+    if (g_rng_seeded) return;
+    int got_kernel = 0;
+    ssize_t gr = getrandom(g_rng_s, sizeof(g_rng_s), GRND_NONBLOCK);
+    if (gr == (ssize_t)sizeof(g_rng_s)) {
+        got_kernel = 1;
+    }
+    if (!got_kernel) {
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            size_t got = 0;
+            while (got < sizeof(g_rng_s)) {
+                ssize_t r = read(fd, ((uint8_t *)g_rng_s) + got, sizeof(g_rng_s) - got);
+                if (r <= 0) break;
+                got += (size_t)r;
+            }
+            close(fd);
+            if (got == sizeof(g_rng_s)) got_kernel = 1;
+        }
+    }
+    if (!got_kernel) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t x = (uint64_t)ts.tv_nsec ^ ((uint64_t)ts.tv_sec << 21) ^ ((uint64_t)getpid() << 32);
+        for (int i = 0; i < 4; i++) {
+            x += 0x9e3779b97f4a7c15ULL;
+            uint64_t z = x;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+            g_rng_s[i] = z ^ (z >> 31);
+        }
+    }
+    if ((g_rng_s[0] | g_rng_s[1] | g_rng_s[2] | g_rng_s[3]) == 0) {
+        g_rng_s[0] = 0x51500f123456789aULL;
+    }
+    g_rng_seeded = 1;
+}
+
+static uint64_t rng_next_u64(void) {
+    rng_seed_once();
+    uint64_t result = rotl64(g_rng_s[1] * 5ULL, 7) * 9ULL;
+    uint64_t t = g_rng_s[1] << 17;
+    g_rng_s[2] ^= g_rng_s[0];
+    g_rng_s[3] ^= g_rng_s[1];
+    g_rng_s[1] ^= g_rng_s[2];
+    g_rng_s[0] ^= g_rng_s[3];
+    g_rng_s[2] ^= t;
+    g_rng_s[3] = rotl64(g_rng_s[3], 45);
+    return result;
+}
+
 void spoof_random_bytes(uint8_t *buf, size_t len) {
     if (!buf || len == 0) return;
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        size_t got = 0;
-        while (got < len) {
-            ssize_t r = read(fd, buf + got, len - got);
-            if (r <= 0) break;
-            got += (size_t)r;
-        }
-        close(fd);
-        if (got == len) return;
+    size_t i = 0;
+    while (i + 8 <= len) {
+        uint64_t v = rng_next_u64();
+        memcpy(buf + i, &v, 8);
+        i += 8;
     }
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t seed = (uint64_t)ts.tv_nsec ^ ((uint64_t)ts.tv_sec << 20) ^ (uint64_t)getpid();
-    for (size_t i = 0; i < len; i++) {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        buf[i] = (uint8_t)(seed & 0xFF);
+    if (i < len) {
+        uint64_t v = rng_next_u64();
+        memcpy(buf + i, &v, len - i);
     }
 }
 
 static uint16_t pick_grease(void) {
-    uint8_t b = 0;
-    spoof_random_bytes(&b, 1);
-    return GREASE_VALUES[b % (sizeof(GREASE_VALUES) / sizeof(GREASE_VALUES[0]))];
+    return GREASE_VALUES[rng_next_u64() % (sizeof(GREASE_VALUES) / sizeof(GREASE_VALUES[0]))];
 }
 
 const char *spoof_pick_default_sni(void) {
-    uint8_t b = 0;
-    spoof_random_bytes(&b, 1);
-    return DEFAULT_SNIS[b % (sizeof(DEFAULT_SNIS) / sizeof(DEFAULT_SNIS[0]))];
+    return DEFAULT_SNIS[rng_next_u64() % (sizeof(DEFAULT_SNIS) / sizeof(DEFAULT_SNIS[0]))];
+}
+
+void spoof_pick_sni(const char *sni_spec, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    if (!sni_spec || !sni_spec[0]) {
+        snprintf(out, out_cap, "%s", spoof_pick_default_sni());
+        return;
+    }
+    if (!strchr(sni_spec, ',')) {
+        while (*sni_spec && isspace((unsigned char)*sni_spec)) sni_spec++;
+        size_t n = strlen(sni_spec);
+        while (n > 0 && isspace((unsigned char)sni_spec[n - 1])) n--;
+        if (n == 0) {
+            snprintf(out, out_cap, "%s", spoof_pick_default_sni());
+            return;
+        }
+        if (n >= out_cap) n = out_cap - 1;
+        memcpy(out, sni_spec, n);
+        out[n] = '\0';
+        return;
+    }
+    const char *starts[32];
+    size_t lens[32];
+    int count = 0;
+    const char *p = sni_spec;
+    while (*p && count < 32) {
+        while (*p && (isspace((unsigned char)*p) || *p == ',')) p++;
+        if (!*p) break;
+        const char *st = p;
+        while (*p && *p != ',') p++;
+        size_t len = (size_t)(p - st);
+        while (len > 0 && isspace((unsigned char)st[len - 1])) len--;
+        if (len > 0) {
+            starts[count] = st;
+            lens[count] = len;
+            count++;
+        }
+    }
+    if (count == 0) {
+        snprintf(out, out_cap, "%s", spoof_pick_default_sni());
+        return;
+    }
+    int pick = (int)(rng_next_u64() % (uint64_t)count);
+    size_t n = lens[pick];
+    if (n >= out_cap) n = out_cap - 1;
+    memcpy(out, starts[pick], n);
+    out[n] = '\0';
 }
 
 int tls_parse_client_hello(const uint8_t *buf, size_t len, tls_hello_info_t *info) {
@@ -131,23 +230,35 @@ static void put_u16(uint8_t *dst, size_t *pos, uint16_t v) {
     dst[(*pos)++] = (uint8_t)(v & 0xFF);
 }
 
-static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, size_t target_len, int full_browser) {
+static size_t build_decoy_inner(
+    const char *sni,
+    int profile,
+    uint8_t *out,
+    size_t out_cap,
+    size_t target_len
+) {
     if (!sni || !out || out_cap == 0) return 0;
     size_t slen = strlen(sni);
     if (slen == 0 || slen > 240) return 0;
 
-    uint16_t grease_cs = pick_grease();
-    uint16_t grease_ext = pick_grease();
-    uint16_t grease_grp = pick_grease();
+    int full_browser = (profile != DECOY_PROFILE_COMPACT);
+    int use_pq = (profile == DECOY_PROFILE_PQ);
 
-    uint8_t exts[512];
+    uint16_t grease_cs = pick_grease();
+    uint16_t grease_ext1 = pick_grease();
+    uint16_t grease_ext2 = pick_grease();
+    uint16_t grease_grp = pick_grease();
+    uint16_t grease_ver = pick_grease();
+
+    uint8_t exts[1900];
     size_t el = 0;
 
     if (full_browser) {
-        put_u16(exts, &el, grease_ext);
+        put_u16(exts, &el, grease_ext1);
         put_u16(exts, &el, 0);
     }
 
+    /* server_name (0x0000) */
     uint16_t sni_list_len = (uint16_t)(1 + 2 + slen);
     uint16_t sni_ext_len = (uint16_t)(2 + sni_list_len);
     put_u16(exts, &el, 0x0000);
@@ -159,42 +270,41 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
     el += slen;
 
     if (full_browser) {
-        put_u16(exts, &el, 0x002b);
-        put_u16(exts, &el, 7);
-        exts[el++] = 6;
-        put_u16(exts, &el, grease_grp);
-        exts[el++] = 0x03; exts[el++] = 0x04;
-        exts[el++] = 0x03; exts[el++] = 0x03;
+        /* extended_master_secret (0x0017), renegotiation_info (0xff01), session_ticket (0x0023) */
+        put_u16(exts, &el, 0x0017);
+        put_u16(exts, &el, 0);
+        put_u16(exts, &el, 0xff01);
+        put_u16(exts, &el, 1);
+        exts[el++] = 0x00;
+        put_u16(exts, &el, 0x0023);
+        put_u16(exts, &el, 0);
 
+        /* status_request (0x0005) + signed_certificate_timestamp (0x0012) */
+        put_u16(exts, &el, 0x0005);
+        put_u16(exts, &el, 5);
+        exts[el++] = 0x01;
+        put_u16(exts, &el, 0);
+        put_u16(exts, &el, 0);
+        put_u16(exts, &el, 0x0012);
+        put_u16(exts, &el, 0);
+
+        /* supported_groups (0x000a): GREASE + X25519MLKEM768 (0x11ec) + X25519 + P-256 + P-384 */
         put_u16(exts, &el, 0x000a);
+        put_u16(exts, &el, 12);
         put_u16(exts, &el, 10);
-        put_u16(exts, &el, 8);
         put_u16(exts, &el, grease_grp);
+        put_u16(exts, &el, 0x11ec);
         put_u16(exts, &el, 0x001d);
         put_u16(exts, &el, 0x0017);
         put_u16(exts, &el, 0x0018);
 
+        /* ec_point_formats (0x000b) */
         put_u16(exts, &el, 0x000b);
         put_u16(exts, &el, 2);
         exts[el++] = 1;
         exts[el++] = 0;
 
-        static const uint8_t sig_algs[] = {
-            0x04, 0x03, 0x08, 0x04, 0x04, 0x01,
-            0x05, 0x03, 0x08, 0x05, 0x05, 0x01,
-            0x08, 0x06,
-        };
-        put_u16(exts, &el, 0x000d);
-        put_u16(exts, &el, (uint16_t)(2 + sizeof(sig_algs)));
-        put_u16(exts, &el, (uint16_t)sizeof(sig_algs));
-        memcpy(exts + el, sig_algs, sizeof(sig_algs));
-        el += sizeof(sig_algs);
-
-        put_u16(exts, &el, 0x002d);
-        put_u16(exts, &el, 2);
-        exts[el++] = 1;
-        exts[el++] = 1;
-
+        /* ALPN (0x0010): h2, http/1.1 */
         static const uint8_t alpn[] = {
             0x00, 0x0c, 0x02, 'h', '2',
             0x08, 'h', 't', 't', 'p', '/', '1', '.', '1',
@@ -204,43 +314,99 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
         memcpy(exts + el, alpn, sizeof(alpn));
         el += sizeof(alpn);
 
-        /* extended_master_secret (0x0017), encrypt_then_mac (0x0016), session_ticket (0x0023) */
-        put_u16(exts, &el, 0x0017);
-        put_u16(exts, &el, 0);
-        put_u16(exts, &el, 0x0016);
-        put_u16(exts, &el, 0);
-        put_u16(exts, &el, 0x0023);
-        put_u16(exts, &el, 0);
+        /* signature_algorithms (0x000d) */
+        static const uint8_t sig_algs[] = {
+            0x04, 0x03, 0x08, 0x04, 0x04, 0x01,
+            0x05, 0x03, 0x08, 0x05, 0x05, 0x01,
+            0x08, 0x06, 0x06, 0x01,
+        };
+        put_u16(exts, &el, 0x000d);
+        put_u16(exts, &el, (uint16_t)(2 + sizeof(sig_algs)));
+        put_u16(exts, &el, (uint16_t)sizeof(sig_algs));
+        memcpy(exts + el, sig_algs, sizeof(sig_algs));
+        el += sizeof(sig_algs);
 
-        /* renegotiation_info (0xff01) */
-        put_u16(exts, &el, 0xff01);
+        /* compress_certificate (0x001b: brotli) + application_settings (0x4469: h2) */
+        put_u16(exts, &el, 0x001b);
+        put_u16(exts, &el, 3);
+        exts[el++] = 2;
+        put_u16(exts, &el, 0x0002);
+        put_u16(exts, &el, 0x4469);
+        put_u16(exts, &el, 5);
+        put_u16(exts, &el, 3);
+        exts[el++] = 2;
+        exts[el++] = 'h';
+        exts[el++] = '2';
+
+        /* supported_versions (0x002b): GREASE + TLS 1.3 + TLS 1.2 */
+        put_u16(exts, &el, 0x002b);
+        put_u16(exts, &el, 7);
+        exts[el++] = 6;
+        put_u16(exts, &el, grease_ver);
+        exts[el++] = 0x03; exts[el++] = 0x04;
+        exts[el++] = 0x03; exts[el++] = 0x03;
+
+        /* psk_key_exchange_modes (0x002d) */
+        put_u16(exts, &el, 0x002d);
+        put_u16(exts, &el, 2);
+        exts[el++] = 1;
+        exts[el++] = 1;
+
+        /* key_share (0x0033): GREASE + optional X25519MLKEM768 (1216B) + X25519 (32B) */
+        uint8_t ks_x25519[32];
+        spoof_random_bytes(ks_x25519, sizeof(ks_x25519));
+        if (use_pq) {
+            const uint16_t pq_len = 1216u;
+            uint16_t list_len = (uint16_t)(5u + (4u + pq_len) + 36u);
+            put_u16(exts, &el, 0x0033);
+            put_u16(exts, &el, (uint16_t)(2u + list_len));
+            put_u16(exts, &el, list_len);
+            put_u16(exts, &el, grease_grp);
+            put_u16(exts, &el, 1);
+            exts[el++] = 0x00;
+            put_u16(exts, &el, 0x11ec);
+            put_u16(exts, &el, pq_len);
+            spoof_random_bytes(exts + el, pq_len);
+            el += pq_len;
+            put_u16(exts, &el, 0x001d);
+            put_u16(exts, &el, 32);
+            memcpy(exts + el, ks_x25519, sizeof(ks_x25519));
+            el += sizeof(ks_x25519);
+        } else {
+            put_u16(exts, &el, 0x0033);
+            put_u16(exts, &el, (uint16_t)(2 + 5 + 36));
+            put_u16(exts, &el, (uint16_t)(5 + 36));
+            put_u16(exts, &el, grease_grp);
+            put_u16(exts, &el, 1);
+            exts[el++] = 0x00;
+            put_u16(exts, &el, 0x001d);
+            put_u16(exts, &el, 32);
+            memcpy(exts + el, ks_x25519, sizeof(ks_x25519));
+            el += sizeof(ks_x25519);
+        }
+
+        /* Trailing GREASE extension (Chrome 131+) */
+        put_u16(exts, &el, grease_ext2);
         put_u16(exts, &el, 1);
         exts[el++] = 0x00;
-
-        /* key_share (0x0033): GREASE + X25519 (32 random bytes) */
-        uint8_t ks[32];
-        spoof_random_bytes(ks, sizeof(ks));
-        put_u16(exts, &el, 0x0033);
-        put_u16(exts, &el, (uint16_t)(2 + 5 + 36));
-        put_u16(exts, &el, (uint16_t)(5 + 36));
-        put_u16(exts, &el, grease_grp);
-        put_u16(exts, &el, 1);
-        exts[el++] = 0x00;
-        put_u16(exts, &el, 0x001d);
-        put_u16(exts, &el, 32);
-        memcpy(exts + el, ks, sizeof(ks));
-        el += sizeof(ks);
     }
 
     size_t sid_len = full_browser ? 32 : 0;
-    uint16_t cs_bytes[8];
+    uint16_t cs_bytes[16];
     size_t cs_count = 0;
     if (full_browser) {
         cs_bytes[cs_count++] = grease_cs;
         cs_bytes[cs_count++] = 0x1301;
         cs_bytes[cs_count++] = 0x1302;
         cs_bytes[cs_count++] = 0x1303;
+        cs_bytes[cs_count++] = 0xc02b;
         cs_bytes[cs_count++] = 0xc02f;
+        cs_bytes[cs_count++] = 0xc02c;
+        cs_bytes[cs_count++] = 0xc030;
+        cs_bytes[cs_count++] = 0xcca9;
+        cs_bytes[cs_count++] = 0xcca8;
+        cs_bytes[cs_count++] = 0xc013;
+        cs_bytes[cs_count++] = 0xc014;
     } else {
         cs_bytes[cs_count++] = 0x1301;
     }
@@ -250,7 +416,11 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
     size_t min_total = 5 + 4 + min_body;
     size_t desired = target_len;
     if (desired == 0) {
-        desired = (full_browser && 517 >= min_total + 4) ? 517 : min_total;
+        if (profile == DECOY_PROFILE_CHROME && 517 >= min_total + 4) {
+            desired = 517;
+        } else {
+            desired = min_total;
+        }
     }
     if (desired > out_cap || desired > 16384 || desired < min_total) return 0;
 
@@ -307,8 +477,22 @@ static size_t build_decoy_inner(const char *sni, uint8_t *out, size_t out_cap, s
     return p;
 }
 
-size_t tls_build_decoy_hello(const char *fake_sni, uint8_t *out, size_t out_cap, size_t target_len) {
-    size_t n = build_decoy_inner(fake_sni, out, out_cap, target_len, 1);
+size_t tls_build_decoy_hello_ex(
+    const char *fake_sni,
+    int profile,
+    uint8_t *out,
+    size_t out_cap,
+    size_t target_len
+) {
+    size_t n = build_decoy_inner(fake_sni, profile, out, out_cap, target_len);
     if (n > 0) return n;
-    return build_decoy_inner(fake_sni, out, out_cap, target_len, 0);
+    if (profile != DECOY_PROFILE_CHROME) {
+        n = build_decoy_inner(fake_sni, DECOY_PROFILE_CHROME, out, out_cap, target_len);
+        if (n > 0) return n;
+    }
+    return build_decoy_inner(fake_sni, DECOY_PROFILE_COMPACT, out, out_cap, target_len);
+}
+
+size_t tls_build_decoy_hello(const char *fake_sni, uint8_t *out, size_t out_cap, size_t target_len) {
+    return tls_build_decoy_hello_ex(fake_sni, DECOY_PROFILE_CHROME, out, out_cap, target_len);
 }

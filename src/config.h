@@ -30,14 +30,15 @@ typedef struct {
     uint32_t ack_delta;
     int repeat;
     int match_len;
+    int decoy_profile;      /* DECOY_PROFILE_CHROME | DECOY_PROFILE_PQ | DECOY_PROFILE_COMPACT */
     int delay_ms;           /* delay after final 3-way ACK before injecting decoy (0..500) */
     int ack_timeout_ms;     /* wait for server duplicate ACK in relay mode (100..15000) */
     int wait_ack;           /* 1 = hold relay until dup ACK received (or timeout) */
     int strict_ack;         /* 1 = abort relay connection if dup ACK times out */
-    int max_conns;          /* max concurrent relay sessions (1..256) */
+    int max_conns;          /* max concurrent relay sessions (1..512) */
     int auto_nft;
     int verbose;
-    char fake_sni[256];
+    char fake_sni[512];
     char listen_host[128];
     uint16_t listen_port;
     char connect_host[256];
@@ -52,6 +53,7 @@ typedef struct {
 void config_init_defaults(spoof_config_t *cfg);
 int config_parse_mode(const char *s, int *out_mode);
 int config_parse_timing(const char *s, int *out_timing);
+int config_parse_decoy_profile(const char *s, int *out_profile);
 int config_parse_tricks(const char *s, uint32_t *out_mask);
 int config_parse_ports(const char *s, int *ports, int max_ports);
 int config_parse_domains(const char *s, char out[MAX_DOMAINS][128], int max_items);

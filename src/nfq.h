@@ -65,6 +65,14 @@ int nft_cleanup_rules(void);
 
 int nfq_open_queue(uint16_t queue_num, uint32_t copy_range, uint32_t *seq);
 void nfq_send_verdict(int fd, uint16_t queue_num, uint32_t pkt_id_be, uint32_t verdict, uint32_t *seq);
+void nfq_send_verdict_mark(
+    int fd,
+    uint16_t queue_num,
+    uint32_t pkt_id_be,
+    uint32_t verdict,
+    uint32_t mark,
+    uint32_t *seq
+);
 void nfq_parse_attrs(uint8_t *attr_ptr, size_t attr_rem, nfq_pkt_meta_t *out);
 
 /* Exposed for unit testing of the core packet decision + crafting pipeline. */

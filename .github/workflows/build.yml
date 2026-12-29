@@ -77,8 +77,8 @@ jobs:
           WORK=/tmp/pkgbuild
           rm -rf "$WORK" && mkdir -p "$WORK" dist
           cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
-          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.2.1.tar.gz" --transform='s,^\.,AlfredSpoof,' .
-          sed -i 's|source=.*|source=("AlfredSpoof-1.2.1.tar.gz")|' "$WORK/PKGBUILD"
+          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.3.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
+          sed -i 's|source=.*|source=("AlfredSpoof-1.3.0.tar.gz")|' "$WORK/PKGBUILD"
           chown -R builder:builder "$WORK"
           su - builder -c "cd $WORK && makepkg -f --skipinteg"
           cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
@@ -112,5 +112,5 @@ jobs:
           gh release create "$TAG" * \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "AlfredSpoof v1.2.1 - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "Automatic sing-box/Throne auto_redirect bypass (post-NFQ type-route meta/ct mark 0x2024) + physical NIC SO_BINDTODEVICE + fixed portable double-click launcher."
+            --title "AlfredSpoof v1.3.0 - Build #${GITHUB_RUN_NUMBER}" \
+            --notes "AlfredSpoof v1.3.0: Fixed critical sing-box/Throne auto_redirect bypass bug (meta/ct mark 0x2024 moved strictly BEFORE queue num 221 at priority -160 + NFQA_MARK on outbound NF_ACCEPT so SYN/ACK packets stop looping into tun-in), upgraded relay buffers to 64 KiB / 512 concurrent slots / 512 backlog / 64 KiB netlink buffers (8 MiB SO_RCVBUF), fixed strict_ack state bug on inject error, added thread-local xoshiro256** PRNG, Chrome 131+ / PQ X25519MLKEM768 / compact decoy profiles (--decoy-profile), comma-separated FAKE_SNI pool, verbose errno diagnostics, and GPL-3.0 license."

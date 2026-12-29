@@ -8,7 +8,7 @@
 #include <signal.h>
 #include <stdint.h>
 
-#define MAX_RELAY_SLOTS 256
+#define MAX_RELAY_SLOTS 512
 
 #define RS_FREE          0
 #define RS_WAIT_SYN      1
