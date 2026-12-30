@@ -140,10 +140,9 @@ jobs:
           Summary:        Zero-dependency Linux NFQUEUE SNI Spoofing engine and TCP relay bridge
           License:        GPL-3.0-only
           URL:            https://github.com/AlfredRttz/Sni-Spoofing-Linux
-          BuildArch:      ${ARCH}
           AutoReqProv:    no
           Requires:       nftables
-          Obsoletes:      alfredspoof
+          Obsoletes:      alfredspoof < 2.0.0
           Conflicts:      alfredspoof
 
           %description
