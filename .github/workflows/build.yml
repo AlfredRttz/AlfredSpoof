@@ -1,4 +1,4 @@
-name: Build AlfredSpoof (Linux & Arch)
+name: Build Sni Spoofing Linux (deb, rpm, portable)
 
 on:
   push:
@@ -19,81 +19,185 @@ jobs:
         run: make test
 
   build-linux:
-    name: Build Linux (x86_64 static musl & aarch64)
+    name: Build Linux packages (.deb, .rpm, static musl & portable)
     runs-on: ubuntu-latest
     needs: test
     steps:
       - uses: actions/checkout@v4
-      - name: Install cross-compilers and musl
+      - name: Install cross-compilers, musl, dpkg, and rpmbuild
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev
-      - name: Build x86_64 static (musl) and aarch64
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev dpkg rpm
+      - name: Build binaries, portable tarballs, .deb, and .rpm (no Arch package)
         run: |
           set -euo pipefail
+          VERSION="0.1.0"
           mkdir -p dist /tmp/kinc
           ln -sfn /usr/include/linux /tmp/kinc/linux
           ln -sfn /usr/include/asm-generic /tmp/kinc/asm-generic
           ln -sfn /usr/include/x86_64-linux-gnu/asm /tmp/kinc/asm
           SRCS="src/tls_craft.c src/packet_craft.c src/net_bypass.c src/config.c src/flow_cache.c src/nfq.c src/relay.c src/main.c"
+
+          # x86_64 static musl (works on Alpine, Void, Gentoo, NixOS, Debian, Ubuntu, Fedora, RHEL, openSUSE)
           musl-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -pthread \
             -I/tmp/kinc \
             $SRCS \
-            -o dist/alfredspoof-linux-x86_64
+            -o dist/sni-spoofing-linux-x86_64
+          # aarch64 glibc (works on Debian/Ubuntu/Raspberry Pi OS/Fedora/RHEL/openSUSE ARM64)
           aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -std=c11 -pthread \
             $SRCS \
-            -o dist/alfredspoof-linux-aarch64
-          strip dist/alfredspoof-linux-x86_64 || true
-          aarch64-linux-gnu-strip dist/alfredspoof-linux-aarch64 || true
+            -o dist/sni-spoofing-linux-aarch64
+
+          strip dist/sni-spoofing-linux-x86_64 || true
+          aarch64-linux-gnu-strip dist/sni-spoofing-linux-aarch64 || true
+
+          # Portable tarballs
           for ARCH in x86_64 aarch64; do
-            STAGE="/tmp/portable-${ARCH}/alfredspoof-portable"
+            STAGE="/tmp/portable-${ARCH}/sni-spoofing-linux-portable"
             rm -rf "/tmp/portable-${ARCH}" && mkdir -p "$STAGE"
-            cp "dist/alfredspoof-linux-${ARCH}" "$STAGE/alfredspoof"
+            cp "dist/sni-spoofing-linux-${ARCH}" "$STAGE/alfredspoof"
+            ln -s alfredspoof "$STAGE/sni-spoofing-linux"
             cp packaging/portable/config.json packaging/portable/run.sh packaging/portable/README.txt "$STAGE/"
             chmod 755 "$STAGE/alfredspoof" "$STAGE/run.sh"
-            tar -C "/tmp/portable-${ARCH}" -czf "dist/alfredspoof-portable-linux-${ARCH}.tar.gz" alfredspoof-portable
+            tar -C "/tmp/portable-${ARCH}" -czf "dist/sni-spoofing-linux-portable-${ARCH}.tar.gz" sni-spoofing-linux-portable
           done
-          ls -lh dist/
-          file dist/alfredspoof-linux-*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-binaries
-          path: dist/*
 
-  build-arch:
-    name: Build Arch Linux package (.pkg.tar.zst)
-    runs-on: ubuntu-latest
-    needs: test
-    container:
-      image: archlinux:base-devel
-    steps:
-      - name: Install git, zstd, and nftables
-        run: pacman -Syu --noconfirm git zstd nftables
-      - uses: actions/checkout@v4
-      - name: Build .pkg.tar.zst with makepkg
-        run: |
-          set -euo pipefail
-          useradd -m builder
-          WORK=/tmp/pkgbuild
-          rm -rf "$WORK" && mkdir -p "$WORK" dist
-          cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install "$WORK/"
-          tar --exclude='.git' --exclude='dist' -czf "$WORK/AlfredSpoof-1.3.0.tar.gz" --transform='s,^\.,AlfredSpoof,' .
-          sed -i 's|source=.*|source=("AlfredSpoof-1.3.0.tar.gz")|' "$WORK/PKGBUILD"
-          chown -R builder:builder "$WORK"
-          su - builder -c "cd $WORK && makepkg -f --skipinteg"
-          cp "$WORK"/alfredspoof-*.pkg.tar.zst dist/
-          cp packaging/arch/PKGBUILD packaging/arch/alfredspoof.install dist/
+          # Debian / Ubuntu / Mint / Pop!_OS / Kali .deb packages
+          build_deb() {
+            local BIN_ARCH="$1" DEB_ARCH="$2"
+            local PKG="/tmp/deb-${DEB_ARCH}"
+            rm -rf "$PKG"
+            mkdir -p "$PKG/DEBIAN" \
+                     "$PKG/usr/bin" \
+                     "$PKG/lib/systemd/system" \
+                     "$PKG/etc/alfredspoof" \
+                     "$PKG/usr/share/doc/sni-spoofing-linux"
+            install -m 0755 "dist/sni-spoofing-linux-${BIN_ARCH}" "$PKG/usr/bin/alfredspoof"
+            ln -s alfredspoof "$PKG/usr/bin/sni-spoofing-linux"
+            install -m 0644 packaging/systemd/alfredspoof.service "$PKG/lib/systemd/system/alfredspoof.service"
+            install -m 0644 packaging/systemd/alfredspoof-relay.service "$PKG/lib/systemd/system/alfredspoof-relay.service"
+            install -m 0644 packaging/arch/alfredspoof.conf "$PKG/etc/alfredspoof/alfredspoof.conf"
+            install -m 0644 packaging/arch/relay.conf "$PKG/etc/alfredspoof/relay.conf"
+            install -m 0644 README.md "$PKG/usr/share/doc/sni-spoofing-linux/README.md"
+            install -m 0644 LICENSE "$PKG/usr/share/doc/sni-spoofing-linux/LICENSE"
+            cat > "$PKG/DEBIAN/control" <<EOF
+          Package: sni-spoofing-linux
+          Version: ${VERSION}
+          Section: net
+          Priority: optional
+          Architecture: ${DEB_ARCH}
+          Maintainer: AlfredRttz <https://github.com/AlfredRttz/Sni-Spoofing-Linux>
+          Depends: nftables
+          Replaces: alfredspoof
+          Conflicts: alfredspoof
+          Description: Zero-dependency Linux NFQUEUE SNI Spoofing engine and TCP relay bridge
+          EOF
+            cat > "$PKG/DEBIAN/conffiles" <<'EOF'
+          /etc/alfredspoof/alfredspoof.conf
+          /etc/alfredspoof/relay.conf
+          EOF
+            cat > "$PKG/DEBIAN/postinst" <<'EOF'
+          #!/bin/sh
+          set -e
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+          fi
+          EOF
+            cat > "$PKG/DEBIAN/prerm" <<'EOF'
+          #!/bin/sh
+          set -e
+          if [ "$1" = "remove" ] && [ -x /usr/bin/alfredspoof ]; then
+            /usr/bin/alfredspoof --cleanup >/dev/null 2>&1 || true
+          fi
+          EOF
+            chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/prerm"
+            dpkg-deb --build --root-owner-group "$PKG" "dist/sni-spoofing-linux_${VERSION}_${DEB_ARCH}.deb"
+            dpkg-deb -c "dist/sni-spoofing-linux_${VERSION}_${DEB_ARCH}.deb"
+          }
+          build_deb x86_64 amd64
+          build_deb aarch64 arm64
+
+          # Fedora / RHEL / CentOS / Rocky / Alma / openSUSE .rpm packages
+          build_rpm() {
+            local ARCH="$1"
+            local TOP="/tmp/rpm-${ARCH}"
+            rm -rf "$TOP"
+            mkdir -p "$TOP/BUILD" "$TOP/RPMS" "$TOP/SOURCES" "$TOP/SPECS" "$TOP/SRPMS"
+            cp "dist/sni-spoofing-linux-${ARCH}" "$TOP/SOURCES/alfredspoof"
+            cp packaging/systemd/alfredspoof.service "$TOP/SOURCES/"
+            cp packaging/systemd/alfredspoof-relay.service "$TOP/SOURCES/"
+            cp packaging/arch/alfredspoof.conf "$TOP/SOURCES/"
+            cp packaging/arch/relay.conf "$TOP/SOURCES/"
+            cp README.md LICENSE "$TOP/SOURCES/"
+            cat > "$TOP/SPECS/sni-spoofing-linux.spec" <<EOF
+          %global __os_install_post %{nil}
+          %global debug_package %{nil}
+          %define _build_id_links none
+
+          Name:           sni-spoofing-linux
+          Version:        ${VERSION}
+          Release:        1
+          Summary:        Zero-dependency Linux NFQUEUE SNI Spoofing engine and TCP relay bridge
+          License:        GPL-3.0-only
+          URL:            https://github.com/AlfredRttz/Sni-Spoofing-Linux
+          BuildArch:      ${ARCH}
+          AutoReqProv:    no
+          Requires:       nftables
+          Obsoletes:      alfredspoof
+          Conflicts:      alfredspoof
+
+          %description
+          Zero-dependency Linux C11 NFQUEUE SNI Spoofing daemon and local TCP relay bridge
+          with automatic VPN/TUN auto_redirect bypass.
+
+          %install
+          install -Dm755 %{_sourcedir}/alfredspoof %{buildroot}/usr/bin/alfredspoof
+          ln -s alfredspoof %{buildroot}/usr/bin/sni-spoofing-linux
+          install -Dm644 %{_sourcedir}/alfredspoof.service %{buildroot}/usr/lib/systemd/system/alfredspoof.service
+          install -Dm644 %{_sourcedir}/alfredspoof-relay.service %{buildroot}/usr/lib/systemd/system/alfredspoof-relay.service
+          install -Dm644 %{_sourcedir}/alfredspoof.conf %{buildroot}/etc/alfredspoof/alfredspoof.conf
+          install -Dm644 %{_sourcedir}/relay.conf %{buildroot}/etc/alfredspoof/relay.conf
+          install -Dm644 %{_sourcedir}/README.md %{buildroot}/usr/share/doc/sni-spoofing-linux/README.md
+          install -Dm644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/licenses/sni-spoofing-linux/LICENSE
+
+          %post
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+          fi
+
+          %preun
+          if [ "\$1" -eq 0 ] && [ -x /usr/bin/alfredspoof ]; then
+            /usr/bin/alfredspoof --cleanup >/dev/null 2>&1 || true
+          fi
+
+          %files
+          %license /usr/share/licenses/sni-spoofing-linux/LICENSE
+          %doc /usr/share/doc/sni-spoofing-linux/README.md
+          /usr/bin/alfredspoof
+          /usr/bin/sni-spoofing-linux
+          /usr/lib/systemd/system/alfredspoof.service
+          /usr/lib/systemd/system/alfredspoof-relay.service
+          %config(noreplace) /etc/alfredspoof/alfredspoof.conf
+          %config(noreplace) /etc/alfredspoof/relay.conf
+          EOF
+            rpmbuild --define "_topdir $TOP" --target "${ARCH}-linux" -bb "$TOP/SPECS/sni-spoofing-linux.spec"
+            cp "$TOP"/RPMS/"${ARCH}"/*.rpm dist/
+            rpm -qlp dist/sni-spoofing-linux-"${VERSION}"-1."${ARCH}".rpm
+          }
+          build_rpm x86_64
+          build_rpm aarch64
+
           ls -lh dist/
-          tar -tf dist/alfredspoof-*.pkg.tar.zst
+          file dist/sni-spoofing-linux-x86_64 dist/sni-spoofing-linux-aarch64
       - uses: actions/upload-artifact@v4
         with:
-          name: arch-package
+          name: linux-packages
           path: dist/*
 
   release:
-    name: Publish Linux & Arch Release
+    name: Publish Sni Spoofing Linux Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [ test, build-linux, build-arch ]
+    needs: [ test, build-linux ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -108,9 +212,16 @@ jobs:
           cd artifacts
           sha256sum * > SHA256SUMS.txt
           ls -lh
-          TAG="alfredspoof-b${GITHUB_RUN_NUMBER}"
+          VER="0.1.0"
+          if gh release view "v${VER}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            TAG="v${VER}-b${GITHUB_RUN_NUMBER}"
+            TITLE="Sni Spoofing Linux v${VER} (Build #${GITHUB_RUN_NUMBER})"
+          else
+            TAG="v${VER}"
+            TITLE="Sni Spoofing Linux v${VER}"
+          fi
           gh release create "$TAG" * \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "AlfredSpoof v1.3.0 - Build #${GITHUB_RUN_NUMBER}" \
-            --notes "AlfredSpoof v1.3.0: Fixed critical sing-box/Throne auto_redirect bypass bug (meta/ct mark 0x2024 moved strictly BEFORE queue num 221 at priority -160 + NFQA_MARK on outbound NF_ACCEPT so SYN/ACK packets stop looping into tun-in), upgraded relay buffers to 64 KiB / 512 concurrent slots / 512 backlog / 64 KiB netlink buffers (8 MiB SO_RCVBUF), fixed strict_ack state bug on inject error, added thread-local xoshiro256** PRNG, Chrome 131+ / PQ X25519MLKEM768 / compact decoy profiles (--decoy-profile), comma-separated FAKE_SNI pool, verbose errno diagnostics, and GPL-3.0 license."
+            --title "$TITLE" \
+            --notes "Sni Spoofing Linux ${TAG}: Debian/Ubuntu (.deb), Fedora/RHEL/openSUSE (.rpm), and universal static musl x86_64 / aarch64 portable builds (Arch package excluded for this release). Includes inline auto_redirect bypass mark before NF_QUEUE + NFQA_MARK, 64 KiB / 512-slot relay, Chrome 131+ / PQ X25519MLKEM768 / compact decoy profiles, custom SNI rotation pool, and GPL-3.0 license."

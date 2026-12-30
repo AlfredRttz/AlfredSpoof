@@ -13,7 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ALFREDSPOOF_VERSION "1.3.0"
+#define ALFREDSPOOF_VERSION "0.1.0"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -24,7 +24,7 @@ static void on_signal(int sig) {
 
 static void print_usage(const char *prog) {
     printf(
-        "AlfredSpoof %s - Zero-dependency Linux NFQUEUE SNI Spoofing engine\n"
+        "Sni Spoofing Linux %s (alfredspoof) - Zero-dependency Linux NFQUEUE SNI Spoofing engine\n"
         "\n"
         "Modes:\n"
         "  nfq    System-wide transparent spoofing via NFQUEUE (default)\n"

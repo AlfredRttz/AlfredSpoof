@@ -1,5 +1,5 @@
 [Unit]
-Description=AlfredSpoof Linux NFQUEUE SNI Spoofing TCP Relay Bridge
+Description=Sni Spoofing Linux — NFQUEUE SNI Spoofing TCP Relay Bridge
 After=network-online.target nftables.service
 Wants=network-online.target
 

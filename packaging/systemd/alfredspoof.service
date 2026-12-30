@@ -1,5 +1,5 @@
 [Unit]
-Description=AlfredSpoof Linux NFQUEUE SNI Spoofing Daemon (System-wide)
+Description=Sni Spoofing Linux — NFQUEUE SNI Spoofing Daemon (System-wide)
 After=network-online.target nftables.service
 Wants=network-online.target
 

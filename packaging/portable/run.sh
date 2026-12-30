@@ -45,7 +45,10 @@ fi
 
 if ! command -v nft >/dev/null 2>&1; then
     echo "error: nftables (nft) is not installed."
-    echo "On Arch Linux: sudo pacman -S nftables"
+    echo "  Debian/Ubuntu : sudo apt install nftables"
+    echo "  Fedora/RHEL   : sudo dnf install nftables"
+    echo "  openSUSE      : sudo zypper install nftables"
+    echo "  Alpine        : sudo apk add nftables"
     exit 1
 fi
 

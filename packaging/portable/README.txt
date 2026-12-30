@@ -1,5 +1,5 @@
-AlfredSpoof Portable v1.3.0 (Linux / Arch Linux)
-=================================================
+Sni Spoofing Linux Portable v0.1.0 (Universal Linux)
+=====================================================
 
 Zero-dependency ~150 KB static C11 binary (no Python, no WinDivert).
 - Auto-loads config.json from this folder.
@@ -14,7 +14,11 @@ Quick Start
 -----------
 1. Edit config.json (CONNECT_IP, CONNECT_PORT, FAKE_SNI).
 2. Double-click run.sh (or alfredspoof), OR run ./run.sh in terminal.
-   Prerequisite on Arch: sudo pacman -S nftables
+   Prerequisites:
+     Debian/Ubuntu : sudo apt install nftables
+     Fedora/RHEL   : sudo dnf install nftables
+     openSUSE      : sudo zypper install nftables
+     Alpine        : sudo apk add nftables
 3. In your client (Throne / Xray / sing-box / v2rayN / Nekoray / Clash):
    - Set server address to 127.0.0.1 and port to 40443.
    - Keep your real Cloudflare domain/SNI inside the client config.

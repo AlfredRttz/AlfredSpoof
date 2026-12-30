@@ -17,6 +17,7 @@ test: $(TEST_SRCS)
 
 install: alfredspoof
 	install -Dm755 alfredspoof $(DESTDIR)/usr/bin/alfredspoof
+	ln -sf alfredspoof $(DESTDIR)/usr/bin/sni-spoofing-linux
 	install -Dm644 packaging/systemd/alfredspoof.service $(DESTDIR)/usr/lib/systemd/system/alfredspoof.service
 	install -Dm644 packaging/systemd/alfredspoof-relay.service $(DESTDIR)/usr/lib/systemd/system/alfredspoof-relay.service
 	install -Dm644 packaging/arch/alfredspoof.conf $(DESTDIR)/etc/alfredspoof/alfredspoof.conf
